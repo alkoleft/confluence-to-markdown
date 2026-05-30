@@ -33,12 +33,8 @@ async fn run() -> Result<()> {
         Command::Spaces { space_urls } => {
             run_export(&store, &overrides, ExportScope::Spaces(space_urls)).await?;
         }
-        Command::Orgs { base_urls } => {
-            run_export(&store, &overrides, ExportScope::Organizations(base_urls)).await?;
-        }
         Command::Config { command } => handle_config_command(command, &mut store)?,
         Command::Version => println!("confluence-to-markdown {}", env!("CARGO_PKG_VERSION")),
-        Command::Bugreport => print_bugreport(&store),
     }
 
     Ok(())
@@ -96,25 +92,4 @@ fn handle_config_command(command: ConfigCommand, store: &mut ConfigStore) -> Res
         }
     }
     Ok(())
-}
-
-fn print_bugreport(store: &ConfigStore) {
-    println!("## Bug Report Diagnostic Info");
-    println!();
-    println!("### Version");
-    println!("confluence-to-markdown {}", env!("CARGO_PKG_VERSION"));
-    println!();
-    println!("### System");
-    println!(
-        "Rust: {}",
-        option_env!("RUSTC_VERSION").unwrap_or("unknown")
-    );
-    println!("OS: {}", std::env::consts::OS);
-    println!("Arch: {}", std::env::consts::ARCH);
-    println!();
-    println!("### Config");
-    println!("Config file: [redacted]");
-    println!("```yaml");
-    print!("{}", store.redacted_yaml());
-    println!("```");
 }

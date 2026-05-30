@@ -63,20 +63,12 @@ pub enum Command {
         space_urls: Vec<String>,
     },
 
-    #[command(alias = "org")]
-    Orgs {
-        #[arg(required = true)]
-        base_urls: Vec<String>,
-    },
-
     Config {
         #[command(subcommand)]
         command: ConfigCommand,
     },
 
     Version,
-
-    Bugreport,
 }
 
 #[derive(Clone, Debug, ValueEnum)]
@@ -104,4 +96,94 @@ pub enum ConfigCommand {
         #[arg(long, short)]
         yes: bool,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser;
+
+    use super::{Cli, Command};
+
+    #[test]
+    fn parses_supported_export_commands_and_aliases() {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum ExpectedCommand {
+            Pages,
+            PagesWithDescendants,
+            Spaces,
+        }
+
+        let cases = [
+            (
+                "pages",
+                "https://example.test/wiki/spaces/DOC/pages/123/Title",
+                ExpectedCommand::Pages,
+            ),
+            (
+                "page",
+                "https://example.test/wiki/spaces/DOC/pages/123/Title",
+                ExpectedCommand::Pages,
+            ),
+            (
+                "pages-with-descendants",
+                "https://example.test/wiki/spaces/DOC/pages/123/Title",
+                ExpectedCommand::PagesWithDescendants,
+            ),
+            (
+                "page-with-descendants",
+                "https://example.test/wiki/spaces/DOC/pages/123/Title",
+                ExpectedCommand::PagesWithDescendants,
+            ),
+            (
+                "spaces",
+                "https://example.test/wiki/spaces/DOC",
+                ExpectedCommand::Spaces,
+            ),
+            (
+                "space",
+                "https://example.test/wiki/spaces/DOC",
+                ExpectedCommand::Spaces,
+            ),
+        ];
+
+        for (command, url, expected) in cases {
+            let cli = Cli::try_parse_from(["ctm", command, url]).expect(command);
+            let (actual, urls) = match cli.command {
+                Command::Pages { page_urls } => (ExpectedCommand::Pages, page_urls),
+                Command::PagesWithDescendants { page_urls } => {
+                    (ExpectedCommand::PagesWithDescendants, page_urls)
+                }
+                Command::Spaces { space_urls } => (ExpectedCommand::Spaces, space_urls),
+                Command::Config { .. } | Command::Version => {
+                    panic!("{command} parsed to the wrong command variant");
+                }
+            };
+            assert_eq!(actual, expected);
+            assert_eq!(urls, [url]);
+        }
+    }
+
+    #[test]
+    fn parses_config_and_version_commands() {
+        assert!(matches!(
+            Cli::try_parse_from(["ctm", "config", "path"])
+                .expect("config path")
+                .command,
+            Command::Config { .. }
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["ctm", "version"])
+                .expect("version")
+                .command,
+            Command::Version
+        ));
+    }
+
+    #[test]
+    fn rejects_out_of_scope_organization_export_command() {
+        let error = Cli::try_parse_from(["ctm", "orgs", "https://example.test"])
+            .expect_err("orgs should not be a supported command");
+
+        assert_eq!(error.kind(), clap::error::ErrorKind::InvalidSubcommand);
+    }
 }

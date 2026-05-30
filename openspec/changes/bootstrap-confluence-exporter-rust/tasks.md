@@ -6,7 +6,7 @@
 
 ## 2. CLI And Configuration
 
-- [ ] 2.1 Implement the `ctm` CLI command tree with export commands, singular aliases, config commands, and version.
+- [x] 2.1 Implement the `ctm` CLI command tree with export commands, singular aliases, config commands, and version.
 - [x] 2.2 Implement config loading from defaults and file.
 - [x] 2.3 Implement environment and CLI overrides for output path and Confluence credentials.
 - [x] 2.4 Implement non-interactive `config list`, `config get`, `config set`, `config path`, and guarded `config reset`.
@@ -34,14 +34,14 @@
 - [x] 5.1 Add unit tests for URL parsing.
 - [x] 5.2 Add unit tests for Markdown conversion and metadata output.
 - [x] 5.3 Add unit tests for page path rendering and sanitization.
-- [ ] 5.4 Add or update CLI contract tests for supported export commands and aliases: `pages`, `page`, `pages-with-descendants`, `page-with-descendants`, `spaces`, and `space`.
-- [ ] 5.5 Add or update CLI/config tests for auth and output override precedence.
-- [ ] 5.6 Remove or rewrite tests that protect out-of-scope traversal behavior.
-- [ ] 5.7 Run `cargo fmt --check`.
-- [ ] 5.8 Run `cargo test`.
-- [ ] 5.9 Run `cargo clippy --all-targets --all-features`.
-- [ ] 5.10 Run `openspec validate bootstrap-confluence-exporter-rust --strict`.
-- [ ] 5.11 Run `openspec status --change bootstrap-confluence-exporter-rust`.
+- [x] 5.4 Add or update CLI contract tests for supported export commands and aliases: `pages`, `page`, `pages-with-descendants`, `page-with-descendants`, `spaces`, and `space`.
+- [x] 5.5 Add or update CLI/config tests for auth and output override precedence.
+- [x] 5.6 Remove or rewrite tests that protect out-of-scope traversal behavior.
+- [x] 5.7 Run `cargo fmt --check`.
+- [x] 5.8 Run `cargo test`.
+- [x] 5.9 Run `cargo clippy --all-targets --all-features`.
+- [x] 5.10 Run `openspec validate bootstrap-confluence-exporter-rust --strict`.
+- [x] 5.11 Run `openspec status --change bootstrap-confluence-exporter-rust`.
 
 ## 6. Documentation
 

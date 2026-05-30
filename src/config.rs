@@ -295,23 +295,27 @@ fn config_path(path: Option<&Path>) -> Result<PathBuf> {
 }
 
 fn apply_env(config: &mut AppConfig) {
-    if let Ok(value) = std::env::var("CME_EXPORT__OUTPUT_PATH") {
+    apply_env_vars(config, |key| std::env::var(key).ok());
+}
+
+fn apply_env_vars(config: &mut AppConfig, get: impl Fn(&str) -> Option<String>) {
+    if let Some(value) = get("CME_EXPORT__OUTPUT_PATH") {
         config.export.output_path = PathBuf::from(value);
     }
-    if let Ok(value) = std::env::var("CME_CONNECTION_CONFIG__VERIFY_SSL") {
+    if let Some(value) = get("CME_CONNECTION_CONFIG__VERIFY_SSL") {
         if let Some(parsed) = parse_bool(&value) {
             config.connection_config.verify_ssl = parsed;
         }
     }
-    if let Ok(value) = std::env::var("CME_CONNECTION_CONFIG__TIMEOUT") {
+    if let Some(value) = get("CME_CONNECTION_CONFIG__TIMEOUT") {
         if let Ok(parsed) = value.parse() {
             config.connection_config.timeout = parsed;
         }
     }
 
-    let username = std::env::var("CME_AUTH__CONFLUENCE__USERNAME").ok();
-    let api_token = std::env::var("CME_AUTH__CONFLUENCE__API_TOKEN").ok();
-    let pat = std::env::var("CME_AUTH__CONFLUENCE__PAT").ok();
+    let username = get("CME_AUTH__CONFLUENCE__USERNAME");
+    let api_token = get("CME_AUTH__CONFLUENCE__API_TOKEN");
+    let pat = get("CME_AUTH__CONFLUENCE__PAT");
     if username.is_some() || api_token.is_some() || pat.is_some() {
         config.auth.default_confluence = Some(ApiDetails {
             username: username.unwrap_or_default(),
@@ -399,4 +403,83 @@ const fn default_true() -> bool {
 
 const fn default_timeout() -> u64 {
     30
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::path::PathBuf;
+
+    use super::{ApiDetails, AppConfig, AuthConfig, CliOverrides, ExportConfig, apply_env_vars};
+
+    #[test]
+    fn environment_values_override_config_file_values() {
+        let mut config = AppConfig {
+            export: ExportConfig {
+                output_path: PathBuf::from("from-file"),
+                ..ExportConfig::default()
+            },
+            auth: AuthConfig {
+                default_confluence: Some(ApiDetails {
+                    username: "file-user".to_string(),
+                    api_token: "file-token".to_string(),
+                    pat: String::new(),
+                }),
+                ..AuthConfig::default()
+            },
+            ..AppConfig::default()
+        };
+        let values = HashMap::from([
+            ("CME_EXPORT__OUTPUT_PATH", "from-env".to_string()),
+            ("CME_AUTH__CONFLUENCE__USERNAME", "env-user".to_string()),
+            ("CME_AUTH__CONFLUENCE__API_TOKEN", "env-token".to_string()),
+        ]);
+
+        apply_env_vars(&mut config, |key| values.get(key).cloned());
+
+        let credentials = config
+            .auth
+            .default_confluence
+            .as_ref()
+            .expect("env credentials");
+        assert_eq!(config.export.output_path, PathBuf::from("from-env"));
+        assert_eq!(credentials.username, "env-user");
+        assert_eq!(credentials.api_token, "env-token");
+    }
+
+    #[test]
+    fn cli_overrides_take_precedence_over_loaded_config() {
+        let config = AppConfig {
+            export: ExportConfig {
+                output_path: PathBuf::from("from-config"),
+                ..ExportConfig::default()
+            },
+            auth: AuthConfig {
+                default_confluence: Some(ApiDetails {
+                    username: "config-user".to_string(),
+                    api_token: "config-token".to_string(),
+                    pat: String::new(),
+                }),
+                ..AuthConfig::default()
+            },
+            ..AppConfig::default()
+        };
+        let overrides = CliOverrides {
+            output_path: Some(PathBuf::from("from-cli")),
+            username: Some("cli-user".to_string()),
+            api_token: Some("cli-token".to_string()),
+            pat: None,
+        };
+
+        let effective = config.with_overrides(&overrides);
+        let credentials = effective
+            .auth
+            .default_confluence
+            .as_ref()
+            .expect("cli credentials");
+
+        assert_eq!(effective.export.output_path, PathBuf::from("from-cli"));
+        assert_eq!(credentials.username, "cli-user");
+        assert_eq!(credentials.api_token, "cli-token");
+    }
 }

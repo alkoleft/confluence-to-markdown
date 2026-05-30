@@ -2,14 +2,16 @@
 
 Rust implementation of the core ideas from
 [`Spenhouet/confluence-markdown-exporter`](https://github.com/Spenhouet/confluence-markdown-exporter):
-export Confluence pages, page trees, spaces, or organizations to Markdown.
+export Confluence pages, page trees, and spaces to Markdown.
 
 This repository currently contains an MVP CLI and library:
 
 - `ctm pages <page-url>`
+- `ctm page <page-url>`
 - `ctm pages-with-descendants <page-url>`
+- `ctm page-with-descendants <page-url>`
 - `ctm spaces <space-url>`
-- `ctm orgs <base-url>`
+- `ctm space <space-url>`
 - `ctm config list|get|set|path|reset`
 
 ## Authentication
@@ -52,7 +54,7 @@ ctm config set 'export.page_path={space_key}/{ancestor_titles}/{page_title}.md'
 
 Implemented now:
 
-- Confluence REST API v1 page, descendant, space, and organization traversal
+- Confluence REST API v1 page, descendant, and space traversal
 - Cloud and Server/Data Center URL parsing for common page and space URLs
 - Basic Auth and Bearer PAT authentication
 - HTML storage body to Markdown conversion

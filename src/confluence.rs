@@ -76,21 +76,6 @@ impl ConfluenceClient {
         self.pages_in_space(&reference.base_url, &space_key).await
     }
 
-    /// Fetch pages from every current global space in a Confluence organization.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the base URL cannot be parsed or a Confluence API request fails.
-    pub async fn pages_in_organization(&self, base_url: &str) -> Result<Vec<Page>> {
-        let base_url = normalize_base_url(base_url)?;
-        let spaces = self.spaces(&base_url).await?;
-        let mut pages = Vec::new();
-        for space in spaces {
-            pages.extend(self.pages_in_space(&base_url, &space.key).await?);
-        }
-        Ok(pages)
-    }
-
     async fn page_by_id(&self, base_url: &str, page_id: &str) -> Result<Page> {
         let url = api_url(base_url, &format!("/content/{page_id}"))?;
         let response = self
@@ -148,36 +133,6 @@ impl ConfluenceClient {
             ],
         )
         .await
-    }
-
-    async fn spaces(&self, base_url: &str) -> Result<Vec<Space>> {
-        let mut start = 0_u64;
-        let mut spaces = Vec::new();
-        loop {
-            let url = api_url(base_url, "/space")?;
-            let page = self
-                .request(
-                    base_url,
-                    self.http.get(url).query(&[
-                        ("type", "global"),
-                        ("status", "current"),
-                        ("limit", "100"),
-                        ("start", &start.to_string()),
-                    ]),
-                )
-                .send()
-                .await?
-                .error_for_status()?
-                .json::<ListResponse<Space>>()
-                .await?;
-            let count = page.results.len();
-            spaces.extend(page.results);
-            if count < 100 {
-                break;
-            }
-            start += 100;
-        }
-        Ok(spaces)
     }
 
     async fn paginated_pages(
@@ -330,11 +285,6 @@ impl ConfluenceRef {
     fn space_and_title(&self) -> Option<(&str, &str)> {
         Some((self.space_key.as_deref()?, self.page_title.as_deref()?))
     }
-}
-
-fn normalize_base_url(raw_url: &str) -> Result<String> {
-    let url = Url::parse(raw_url).with_context(|| format!("invalid URL '{raw_url}'"))?;
-    Ok(extract_base_url(&url))
 }
 
 fn extract_base_url(url: &Url) -> String {

@@ -12,7 +12,6 @@ pub enum ExportScope {
     Pages(Vec<String>),
     PagesWithDescendants(Vec<String>),
     Spaces(Vec<String>),
-    Organizations(Vec<String>),
 }
 
 #[derive(Debug, Default)]
@@ -64,11 +63,6 @@ async fn resolve_pages(client: &ConfluenceClient, scope: ExportScope) -> Result<
         ExportScope::Spaces(urls) => {
             for url in urls {
                 pages.extend(client.pages_in_space_url(&url).await?);
-            }
-        }
-        ExportScope::Organizations(urls) => {
-            for url in urls {
-                pages.extend(client.pages_in_organization(&url).await?);
             }
         }
     }
