@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Parser, Subcommand};
 
 use crate::config::CliOverrides;
 
@@ -71,17 +71,11 @@ pub enum Command {
     Version,
 }
 
-#[derive(Clone, Debug, ValueEnum)]
-pub enum OutputFormat {
-    Json,
-    Yaml,
-}
-
 #[derive(Debug, Subcommand)]
 pub enum ConfigCommand {
     List {
-        #[arg(long, short, default_value = "yaml")]
-        output: String,
+        #[arg(long, short, default_value = "yaml", value_name = "FORMAT")]
+        format: String,
     },
     Get {
         key: String,
@@ -100,9 +94,14 @@ pub enum ConfigCommand {
 
 #[cfg(test)]
 mod tests {
-    use clap::Parser;
+    use clap::{CommandFactory, Parser};
 
     use super::{Cli, Command};
+
+    #[test]
+    fn clap_command_definition_is_valid() {
+        Cli::command().debug_assert();
+    }
 
     #[test]
     fn parses_supported_export_commands_and_aliases() {

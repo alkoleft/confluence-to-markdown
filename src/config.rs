@@ -43,6 +43,29 @@ impl AppConfig {
         }
         config
     }
+
+    #[must_use]
+    pub fn with_env_overrides(&self) -> Self {
+        self.with_env_vars(|key| std::env::var(key).ok())
+    }
+
+    fn with_env_vars(&self, get: impl Fn(&str) -> Option<String>) -> Self {
+        let mut config = self.clone();
+        apply_env_vars(&mut config, get);
+        config
+    }
+
+    /// Read a configuration value by dotted key.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when serialization fails or the key is not present.
+    pub fn get(&self, key: &str) -> Result<Value> {
+        let value = serde_json::to_value(self)?;
+        dotted_get(&value, key)
+            .cloned()
+            .with_context(|| format!("configuration key '{key}' not found; try `ctm config list`"))
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -121,8 +144,8 @@ impl ConfigStore {
     /// Returns an error when the config path cannot be determined, when the file cannot be read,
     /// or when the JSON content is invalid.
     pub fn load(path: Option<&Path>) -> Result<Self> {
-        let path = config_path(path)?;
-        let mut config = if path.exists() {
+        let path = Self::path_for(path)?;
+        let config = if path.exists() {
             let text = fs::read_to_string(&path)
                 .with_context(|| format!("failed to read config {}", path.display()))?;
             serde_json::from_str(&text)
@@ -130,8 +153,16 @@ impl ConfigStore {
         } else {
             AppConfig::default()
         };
-        apply_env(&mut config);
         Ok(Self { path, config })
+    }
+
+    /// Resolve the config path without reading or parsing the file.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the platform config directory cannot be determined.
+    pub fn path_for(path: Option<&Path>) -> Result<PathBuf> {
+        config_path(path)
     }
 
     #[must_use]
@@ -166,10 +197,7 @@ impl ConfigStore {
     ///
     /// Returns an error when serialization fails or the key is not present.
     pub fn get(&self, key: &str) -> Result<Value> {
-        let value = serde_json::to_value(&self.config)?;
-        dotted_get(&value, key)
-            .cloned()
-            .with_context(|| format!("configuration key '{key}' not found; try `ctm config list`"))
+        self.config.get(key)
     }
 
     /// Set one `key=value` assignment.
@@ -292,10 +320,6 @@ fn config_path(path: Option<&Path>) -> Result<PathBuf> {
     let dirs = ProjectDirs::from("dev", "alko", "confluence-to-markdown")
         .context("could not determine a config directory")?;
     Ok(dirs.config_dir().join("app_data.json"))
-}
-
-fn apply_env(config: &mut AppConfig) {
-    apply_env_vars(config, |key| std::env::var(key).ok());
 }
 
 fn apply_env_vars(config: &mut AppConfig, get: impl Fn(&str) -> Option<String>) {
@@ -481,5 +505,25 @@ mod tests {
         assert_eq!(effective.export.output_path, PathBuf::from("from-cli"));
         assert_eq!(credentials.username, "cli-user");
         assert_eq!(credentials.api_token, "cli-token");
+    }
+
+    #[test]
+    fn environment_overrides_do_not_mutate_stored_config() {
+        let config = AppConfig::default();
+        let values = HashMap::from([
+            ("CME_AUTH__CONFLUENCE__USERNAME", "env-user".to_string()),
+            ("CME_AUTH__CONFLUENCE__API_TOKEN", "env-token".to_string()),
+        ]);
+
+        let effective = config.with_env_vars(|key| values.get(key).cloned());
+
+        assert!(config.auth.default_confluence.is_none());
+        let credentials = effective
+            .auth
+            .default_confluence
+            .as_ref()
+            .expect("env credentials");
+        assert_eq!(credentials.username, "env-user");
+        assert_eq!(credentials.api_token, "env-token");
     }
 }

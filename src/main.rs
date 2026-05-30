@@ -1,7 +1,7 @@
 use anyhow::Result;
 use clap::Parser;
 use confluence_to_markdown::cli::{Cli, Command, ConfigCommand};
-use confluence_to_markdown::config::{CliOverrides, ConfigStore};
+use confluence_to_markdown::config::{AppConfig, CliOverrides, ConfigStore};
 use confluence_to_markdown::confluence::ConfluenceClient;
 use confluence_to_markdown::export::{ExportScope, export};
 
@@ -16,13 +16,15 @@ async fn main() {
 async fn run() -> Result<()> {
     let cli = Cli::parse();
     let overrides = cli.overrides();
-    let mut store = ConfigStore::load(cli.config.as_deref())?;
+    let config_path = cli.config.clone();
 
     match cli.command {
         Command::Pages { page_urls } => {
+            let store = ConfigStore::load(config_path.as_deref())?;
             run_export(&store, &overrides, ExportScope::Pages(page_urls)).await?;
         }
         Command::PagesWithDescendants { page_urls } => {
+            let store = ConfigStore::load(config_path.as_deref())?;
             run_export(
                 &store,
                 &overrides,
@@ -31,9 +33,12 @@ async fn run() -> Result<()> {
             .await?;
         }
         Command::Spaces { space_urls } => {
+            let store = ConfigStore::load(config_path.as_deref())?;
             run_export(&store, &overrides, ExportScope::Spaces(space_urls)).await?;
         }
-        Command::Config { command } => handle_config_command(command, &mut store)?,
+        Command::Config { command } => {
+            handle_config_command(command, config_path.as_deref(), &overrides)?;
+        }
         Command::Version => println!("confluence-to-markdown {}", env!("CARGO_PKG_VERSION")),
     }
 
@@ -45,7 +50,7 @@ async fn run_export(
     overrides: &CliOverrides,
     scope: ExportScope,
 ) -> Result<()> {
-    let config = store.config().with_overrides(overrides);
+    let config = effective_config(store.config(), overrides);
     let client = ConfluenceClient::new(config.clone())?;
     let stats = export(&client, &config, scope).await?;
     eprintln!(
@@ -57,39 +62,56 @@ async fn run_export(
     Ok(())
 }
 
-fn handle_config_command(command: ConfigCommand, store: &mut ConfigStore) -> Result<()> {
+fn handle_config_command(
+    command: ConfigCommand,
+    config_path: Option<&std::path::Path>,
+    overrides: &CliOverrides,
+) -> Result<()> {
     match command {
-        ConfigCommand::List { output } => {
-            let value = serde_json::to_value(store.config())?;
-            match output.as_str() {
+        ConfigCommand::List { format } => {
+            let store = ConfigStore::load(config_path)?;
+            let config = effective_config(store.config(), overrides);
+            let value = serde_json::to_value(config)?;
+            match format.as_str() {
                 "json" => println!("{}", serde_json::to_string_pretty(&value)?),
                 "yaml" | "yml" => print!("{}", serde_yaml::to_string(&value)?),
                 other => anyhow::bail!("unknown output format '{other}': expected yaml or json"),
             }
         }
         ConfigCommand::Get { key } => {
-            let value = store.get(&key)?;
+            let store = ConfigStore::load(config_path)?;
+            let config = effective_config(store.config(), overrides);
+            let value = config.get(&key)?;
             match value {
                 serde_json::Value::String(text) => println!("{text}"),
                 other => println!("{}", serde_json::to_string_pretty(&other)?),
             }
         }
         ConfigCommand::Set { key_values } => {
+            let mut store = ConfigStore::load(config_path)?;
             for item in key_values {
                 store.set_key_value(&item)?;
             }
             store.save()?;
             println!("Configuration updated: {}", store.path().display());
         }
-        ConfigCommand::Path => println!("{}", store.path().display()),
+        ConfigCommand::Path => {
+            let path = ConfigStore::path_for(config_path)?;
+            println!("{}", path.display());
+        }
         ConfigCommand::Reset { key, yes } => {
             if !yes {
                 anyhow::bail!("refusing to reset without --yes");
             }
+            let mut store = ConfigStore::load(config_path)?;
             store.reset(key.as_deref())?;
             store.save()?;
             println!("Configuration reset: {}", store.path().display());
         }
     }
     Ok(())
+}
+
+fn effective_config(config: &AppConfig, overrides: &CliOverrides) -> AppConfig {
+    config.with_env_overrides().with_overrides(overrides)
 }

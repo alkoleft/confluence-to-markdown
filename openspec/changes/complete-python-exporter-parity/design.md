@@ -9,7 +9,7 @@ integration, and utility functions.
 This change treats the upstream Python tests as the parity evidence set. The
 reference snapshot is `Spenhouet/confluence-markdown-exporter` commit
 `eb7257c261b317d8cb644884dd346a03f62732cc` (`5.2.0`, 2026-05-22), inspected from
-the upstream repository. It contains 25 Python test files under `tests/`.
+the upstream repository. It contains 20 Python test files under `tests/`.
 
 ## Goals / Non-Goals
 
