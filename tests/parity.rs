@@ -33,6 +33,8 @@ mod conversion_tables;
 mod export_orchestration;
 #[path = "parity/export_state.rs"]
 mod export_state;
+#[path = "parity/export_state_attachment_paths.rs"]
+mod export_state_attachment_paths;
 #[path = "parity/export_state_template_placeholders.rs"]
 mod export_state_template_placeholders;
 #[path = "parity/export_state_utilities.rs"]

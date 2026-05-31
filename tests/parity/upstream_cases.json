@@ -1093,24 +1093,24 @@
           "name": "TestAttachmentTemplateVars.test_cloud_style_keeps_file_id",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
-            "target": "tests/parity/conversion_confluence.rs"
+            "status": "implemented",
+            "target": "tests/parity/export_state_attachment_paths.rs"
           }
         },
         {
           "name": "TestAttachmentTemplateVars.test_dc_style_falls_back_to_content_id",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
-            "target": "tests/parity/conversion_confluence.rs"
+            "status": "implemented",
+            "target": "tests/parity/export_state_attachment_paths.rs"
           }
         },
         {
           "name": "TestAttachmentTemplateVars.test_two_dc_attachments_get_distinct_paths",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
-            "target": "tests/parity/conversion_confluence.rs"
+            "status": "implemented",
+            "target": "tests/parity/export_state_attachment_paths.rs"
           }
         },
         {
