@@ -7,6 +7,7 @@ use crate::confluence::Page;
 
 mod drawio;
 mod image_captions;
+mod page_properties;
 mod rich_formatting;
 mod tables;
 
@@ -15,6 +16,9 @@ pub use drawio::{
     parse_mermaid_json,
 };
 pub use image_captions::parse_image_captions;
+pub use page_properties::{
+    PagePropertiesConversion, PagePropertiesFormat, convert_page_properties,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum IncludeMacroMode {
@@ -22,10 +26,33 @@ pub enum IncludeMacroMode {
     Transclusion,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PageMarkdownOptions {
+    pub include_document_title: bool,
+    pub page_properties_format: PagePropertiesFormat,
+}
+
+impl PageMarkdownOptions {
+    #[must_use]
+    pub const fn new(include_document_title: bool) -> Self {
+        Self {
+            include_document_title,
+            page_properties_format: PagePropertiesFormat::Table,
+        }
+    }
+}
+
 #[must_use]
 pub fn page_to_markdown(page: &Page, include_document_title: bool) -> String {
+    page_to_markdown_with_options(page, PageMarkdownOptions::new(include_document_title))
+}
+
+#[must_use]
+pub fn page_to_markdown_with_options(page: &Page, options: PageMarkdownOptions) -> String {
+    let page_properties =
+        page_properties::preprocess_page_properties(&page.html, options.page_properties_format);
     let body = storage_body_to_markdown_with_context(
-        &page.html,
+        &page_properties.html,
         &page.editor2,
         &page.body_storage,
         IncludeMacroMode::Inline,
@@ -45,9 +72,12 @@ pub fn page_to_markdown(page: &Page, include_document_title: bool) -> String {
     if let Some(web_url) = &page.web_url {
         let _ = writeln!(output, "confluence_web_url: \"{}\"", escape_yaml(web_url));
     }
+    for (key, value) in page_properties.properties {
+        let _ = writeln!(output, "{key}: \"{}\"", escape_yaml(&value));
+    }
     output.push_str("---\n\n");
 
-    if include_document_title {
+    if options.include_document_title {
         output.push_str("# ");
         output.push_str(&page.title);
         output.push_str("\n\n");

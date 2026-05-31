@@ -5,7 +5,7 @@ use anyhow::{Context, Result};
 
 use crate::config::AppConfig;
 use crate::confluence::{ConfluenceClient, Page};
-use crate::markdown::page_to_markdown;
+use crate::markdown::{PageMarkdownOptions, PagePropertiesFormat, page_to_markdown_with_options};
 
 #[derive(Debug)]
 pub enum ExportScope {
@@ -70,7 +70,21 @@ async fn resolve_pages(client: &ConfluenceClient, scope: ExportScope) -> Result<
 }
 
 fn export_page(config: &AppConfig, page: &Page) -> Result<()> {
-    let markdown = page_to_markdown(page, config.export.include_document_title);
+    let page_properties_format =
+        PagePropertiesFormat::from_config_value(&config.export.page_properties_format)
+            .with_context(|| {
+                format!(
+                    "unsupported export.page_properties_format '{}'",
+                    config.export.page_properties_format
+                )
+            })?;
+    let markdown = page_to_markdown_with_options(
+        page,
+        PageMarkdownOptions {
+            include_document_title: config.export.include_document_title,
+            page_properties_format,
+        },
+    );
     let path = render_page_path(&config.export.output_path, &config.export.page_path, page);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)

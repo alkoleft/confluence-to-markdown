@@ -134,6 +134,10 @@ fn env_overrides_take_precedence_without_persisting_to_config_file() {
         .env("CME_EXPORT__COMMENTS_EXPORT", "all")
         .env("CME_EXPORT__CONFLUENCE_URL_IN_FRONTMATTER", "both")
         .env("CME_EXPORT__PAGE_METADATA_IN_FRONTMATTER", "true")
+        .env(
+            "CME_EXPORT__PAGE_PROPERTIES_FORMAT",
+            "dataview-inline-field",
+        )
         .env("CME_EXPORT__PAGE_HREF", "absolute")
         .env("CME_EXPORT__ATTACHMENT_HREF", "absolute")
         .env("CME_EXPORT__CLEANUP_STALE", "false")
@@ -162,6 +166,10 @@ fn env_overrides_take_precedence_without_persisting_to_config_file() {
     assert_eq!(value["export"]["comments_export"], "all");
     assert_eq!(value["export"]["confluence_url_in_frontmatter"], "both");
     assert_eq!(value["export"]["page_metadata_in_frontmatter"], true);
+    assert_eq!(
+        value["export"]["page_properties_format"],
+        "dataview-inline-field"
+    );
     assert_eq!(value["export"]["page_href"], "absolute");
     assert_eq!(value["export"]["attachment_href"], "absolute");
     assert_eq!(value["export"]["cleanup_stale"], false);
@@ -180,6 +188,74 @@ fn env_overrides_take_precedence_without_persisting_to_config_file() {
     assert!(stored.contains("\"log_level\": \"WARNING\""));
     assert!(!stored.contains("ERROR"));
     assert!(!stored.contains("/some/custom/export"));
+}
+
+#[test]
+fn config_set_supports_page_properties_format() {
+    let path = temp_config_path("page-properties-format");
+    let output = Command::new(binary())
+        .arg("--config")
+        .arg(&path)
+        .args([
+            "config",
+            "set",
+            "export.page_properties_format=meta-bind-view-fields",
+        ])
+        .output()
+        .expect("run config set");
+
+    assert!(output.status.success(), "status: {:?}", output.status);
+    let stored = fs::read_to_string(&path).expect("read written config");
+    let _ = fs::remove_file(&path);
+    let value: serde_json::Value = serde_json::from_str(&stored).expect("config JSON");
+    assert_eq!(
+        value["export"]["page_properties_format"],
+        "meta-bind-view-fields"
+    );
+}
+
+#[test]
+fn invalid_page_properties_format_fails_at_config_boundary() {
+    let path = temp_config_path("invalid-page-properties-format");
+    let output = Command::new(binary())
+        .arg("--config")
+        .arg(&path)
+        .args(["config", "set", "export.page_properties_format=bogus"])
+        .output()
+        .expect("run invalid config set");
+    let _ = fs::remove_file(&path);
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr).expect("stderr must be UTF-8");
+    assert!(stderr.contains("export.page_properties_format"), "{stderr}");
+    assert!(stderr.contains("bogus"), "{stderr}");
+
+    let path = temp_config_path("invalid-page-properties-format-file");
+    fs::write(&path, r#"{"export":{"page_properties_format":"bogus"}}"#)
+        .expect("write invalid page properties config");
+    let output = Command::new(binary())
+        .arg("--config")
+        .arg(&path)
+        .args(["config", "list", "--format", "json"])
+        .output()
+        .expect("run config list with invalid file config");
+    let _ = fs::remove_file(&path);
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr).expect("stderr must be UTF-8");
+    assert!(stderr.contains("export.page_properties_format"), "{stderr}");
+    assert!(stderr.contains("bogus"), "{stderr}");
+
+    let output = Command::new(binary())
+        .args(["config", "list", "--format", "json"])
+        .env("CME_EXPORT__PAGE_PROPERTIES_FORMAT", "bogus")
+        .output()
+        .expect("run config list with invalid env");
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr).expect("stderr must be UTF-8");
+    assert!(stderr.contains("export.page_properties_format"), "{stderr}");
+    assert!(stderr.contains("bogus"), "{stderr}");
 }
 
 #[test]
@@ -279,6 +355,31 @@ fn attachment_and_comment_legacy_config_migrations_apply() {
     }))
     .expect("new comments field wins");
     assert_eq!(comments_new_wins.comments_export, "footer");
+}
+
+#[test]
+fn page_properties_format_legacy_config_migrations_apply() {
+    let legacy_true: ExportConfig =
+        serde_json::from_value(json!({ "page_properties_as_front_matter": true }))
+            .expect("legacy true config");
+    assert_eq!(legacy_true.page_properties_format, "frontmatter");
+
+    let legacy_false: ExportConfig =
+        serde_json::from_value(json!({ "page_properties_as_front_matter": false }))
+            .expect("legacy false config");
+    assert_eq!(legacy_false.page_properties_format, "table");
+
+    let new_field_wins: ExportConfig = serde_json::from_value(json!({
+        "page_properties_as_front_matter": true,
+        "page_properties_format": "table"
+    }))
+    .expect("new page properties format wins");
+    assert_eq!(new_field_wins.page_properties_format, "table");
+
+    assert_eq!(
+        ExportConfig::default().page_properties_format,
+        "frontmatter_and_table"
+    );
 }
 
 #[test]

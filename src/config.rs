@@ -119,6 +119,8 @@ pub struct ExportConfig {
     pub confluence_url_in_frontmatter: String,
     #[serde(default)]
     pub page_metadata_in_frontmatter: bool,
+    #[serde(default = "default_page_properties_format")]
+    pub page_properties_format: String,
     #[serde(default = "default_filename_length")]
     pub filename_length: u64,
     #[serde(default = "default_link_href")]
@@ -150,6 +152,7 @@ impl Default for ExportConfig {
             comments_export: default_comments_export(),
             confluence_url_in_frontmatter: default_confluence_url_in_frontmatter(),
             page_metadata_in_frontmatter: false,
+            page_properties_format: default_page_properties_format(),
             filename_length: default_filename_length(),
             page_href: default_link_href(),
             attachment_href: default_link_href(),
@@ -168,7 +171,7 @@ impl<'de> Deserialize<'de> for ExportConfig {
         D: Deserializer<'de>,
     {
         let raw = RawExportConfig::deserialize(deserializer)?;
-        Ok(raw.into_config())
+        raw.into_config().map_err(serde::de::Error::custom)
     }
 }
 
@@ -186,6 +189,8 @@ struct RawExportConfig {
     inline_comments: Option<bool>,
     confluence_url_in_frontmatter: Option<String>,
     page_metadata_in_frontmatter: Option<bool>,
+    page_properties_format: Option<String>,
+    page_properties_as_front_matter: Option<bool>,
     filename_length: Option<u64>,
     page_href: Option<String>,
     attachment_href: Option<String>,
@@ -197,7 +202,7 @@ struct RawExportConfig {
 }
 
 impl RawExportConfig {
-    fn into_config(self) -> ExportConfig {
+    fn into_config(self) -> std::result::Result<ExportConfig, String> {
         let attachments_export =
             self.attachments_export
                 .unwrap_or_else(|| match self.attachment_export_all {
@@ -213,8 +218,19 @@ impl RawExportConfig {
         let attachment_path = normalize_attachment_path(
             &self.attachment_path.unwrap_or_else(default_attachment_path),
         );
+        let page_properties_format = if let Some(value) = self.page_properties_format {
+            normalized_page_properties_format(&value)
+                .map(str::to_string)
+                .ok_or_else(|| page_properties_format_error(&value))?
+        } else {
+            match self.page_properties_as_front_matter {
+                Some(true) => "frontmatter".to_string(),
+                Some(false) => "table".to_string(),
+                None => default_page_properties_format(),
+            }
+        };
 
-        ExportConfig {
+        Ok(ExportConfig {
             output_path: self.output_path.unwrap_or_else(|| PathBuf::from(".")),
             page_path: self.page_path.unwrap_or_else(default_page_path),
             include_document_title: self.include_document_title.unwrap_or(true),
@@ -227,6 +243,7 @@ impl RawExportConfig {
                 .confluence_url_in_frontmatter
                 .unwrap_or_else(default_confluence_url_in_frontmatter),
             page_metadata_in_frontmatter: self.page_metadata_in_frontmatter.unwrap_or(false),
+            page_properties_format,
             filename_length: self.filename_length.unwrap_or_else(default_filename_length),
             page_href: self.page_href.unwrap_or_else(default_link_href),
             attachment_href: self.attachment_href.unwrap_or_else(default_link_href),
@@ -237,7 +254,7 @@ impl RawExportConfig {
                 .existence_check_batch_size
                 .unwrap_or_else(default_existence_check_batch_size),
             attachment_path,
-        }
+        })
     }
 }
 
@@ -321,7 +338,14 @@ impl ConfigStore {
             if text.trim().is_empty() {
                 AppConfig::default()
             } else {
-                serde_json::from_str(&text).unwrap_or_default()
+                match serde_json::from_str::<AppConfig>(&text) {
+                    Ok(config) => config,
+                    Err(_) if serde_json::from_str::<Value>(&text).is_err() => AppConfig::default(),
+                    Err(error) => {
+                        return Err(error)
+                            .with_context(|| format!("failed to parse config {}", path.display()));
+                    }
+                }
             }
         } else {
             AppConfig::default()
@@ -416,6 +440,10 @@ impl ConfigStore {
             }
             "export.page_metadata_in_frontmatter" => {
                 self.config.export.page_metadata_in_frontmatter = as_bool(value, key)?;
+            }
+            "export.page_properties_format" => {
+                self.config.export.page_properties_format =
+                    validate_page_properties_format(&as_string(value, key)?)?;
             }
             "export.filename_length" => self.config.export.filename_length = as_u64(value, key)?,
             "export.page_href" => self.config.export.page_href = as_string(value, key)?,
@@ -624,6 +652,9 @@ fn apply_export_env_vars(
         "CME_EXPORT__PAGE_METADATA_IN_FRONTMATTER",
         &get,
     )?;
+    if let Some(value) = get("CME_EXPORT__PAGE_PROPERTIES_FORMAT") {
+        export.page_properties_format = validate_page_properties_format(&value)?;
+    }
     apply_u64_env(
         &mut export.filename_length,
         "CME_EXPORT__FILENAME_LENGTH",
@@ -839,6 +870,33 @@ fn default_comments_export() -> String {
 
 fn default_confluence_url_in_frontmatter() -> String {
     "none".to_string()
+}
+
+fn default_page_properties_format() -> String {
+    "frontmatter_and_table".to_string()
+}
+
+fn validate_page_properties_format(value: &str) -> Result<String> {
+    normalized_page_properties_format(value)
+        .map(str::to_string)
+        .with_context(|| page_properties_format_error(value))
+}
+
+fn normalized_page_properties_format(value: &str) -> Option<&'static str> {
+    match value {
+        "frontmatter" => Some("frontmatter"),
+        "table" => Some("table"),
+        "frontmatter_and_table" => Some("frontmatter_and_table"),
+        "dataview-inline-field" => Some("dataview-inline-field"),
+        "meta-bind-view-fields" => Some("meta-bind-view-fields"),
+        _ => None,
+    }
+}
+
+fn page_properties_format_error(value: &str) -> String {
+    format!(
+        "export.page_properties_format has invalid value '{value}'; expected one of frontmatter, table, frontmatter_and_table, dataview-inline-field, meta-bind-view-fields"
+    )
 }
 
 const fn default_filename_length() -> u64 {
