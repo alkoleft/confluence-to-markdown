@@ -1584,7 +1584,7 @@
           "name": "TestTemplatePlaceholderEscaping.test_multi_word_placeholder_escaped",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_template_placeholders.rs"
           }
         },
@@ -1592,7 +1592,7 @@
           "name": "TestTemplatePlaceholderEscaping.test_allcaps_placeholder_escaped",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_template_placeholders.rs"
           }
         },
@@ -1600,7 +1600,7 @@
           "name": "TestTemplatePlaceholderEscaping.test_complex_placeholder_escaped",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_template_placeholders.rs"
           }
         },
@@ -1608,7 +1608,7 @@
           "name": "TestTemplatePlaceholderEscaping.test_placeholder_with_slash_in_name_escaped",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_template_placeholders.rs"
           }
         },
@@ -1616,7 +1616,7 @@
           "name": "TestTemplatePlaceholderEscaping.test_fake_closing_tag_placeholder_escaped",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_template_placeholders.rs"
           }
         },
@@ -1624,7 +1624,7 @@
           "name": "TestTemplatePlaceholderEscaping.test_br_tag_preserved",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_template_placeholders.rs"
           }
         },
@@ -1632,7 +1632,7 @@
           "name": "TestTemplatePlaceholderEscaping.test_br_with_space_preserved",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_template_placeholders.rs"
           }
         },
@@ -1640,7 +1640,7 @@
           "name": "TestTemplatePlaceholderEscaping.test_br_uppercase_preserved",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_template_placeholders.rs"
           }
         },
@@ -1648,7 +1648,7 @@
           "name": "TestTemplatePlaceholderEscaping.test_closing_html_tag_preserved",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_template_placeholders.rs"
           }
         },
@@ -1656,7 +1656,7 @@
           "name": "TestTemplatePlaceholderEscaping.test_inline_code_not_modified",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_template_placeholders.rs"
           }
         },
@@ -1664,7 +1664,7 @@
           "name": "TestTemplatePlaceholderEscaping.test_fenced_code_block_not_modified",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_template_placeholders.rs"
           }
         },
@@ -1672,7 +1672,7 @@
           "name": "TestTemplatePlaceholderEscaping.test_tilde_fenced_code_block_not_modified",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_template_placeholders.rs"
           }
         },
@@ -1680,7 +1680,7 @@
           "name": "TestTemplatePlaceholderEscaping.test_text_outside_code_block_still_escaped",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_template_placeholders.rs"
           }
         },
@@ -1688,7 +1688,7 @@
           "name": "TestTemplatePlaceholderEscaping.test_https_autolink_preserved",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_template_placeholders.rs"
           }
         },
@@ -1696,7 +1696,7 @@
           "name": "TestTemplatePlaceholderEscaping.test_http_autolink_preserved",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_template_placeholders.rs"
           }
         },
@@ -1704,7 +1704,7 @@
           "name": "TestTemplatePlaceholderEscaping.test_mailto_autolink_preserved",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_template_placeholders.rs"
           }
         },
@@ -1712,7 +1712,7 @@
           "name": "TestTemplatePlaceholderEscaping.test_email_autolink_preserved",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_template_placeholders.rs"
           }
         },
@@ -1720,7 +1720,7 @@
           "name": "TestTemplatePlaceholderEscaping.test_autolink_with_space_still_escaped",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_template_placeholders.rs"
           }
         }
@@ -3199,7 +3199,7 @@
           "name": "TestStrToBool.test_true_values",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_utilities.rs"
           }
         },
@@ -3207,7 +3207,7 @@
           "name": "TestStrToBool.test_false_values",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_utilities.rs"
           }
         },
@@ -3215,7 +3215,7 @@
           "name": "TestStrToBool.test_whitespace_handling",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_utilities.rs"
           }
         },
@@ -3223,7 +3223,7 @@
           "name": "TestStrToBool.test_invalid_values",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_utilities.rs"
           }
         },
@@ -3231,7 +3231,7 @@
           "name": "TestStrToBool.test_empty_string",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_utilities.rs"
           }
         },
@@ -3239,7 +3239,7 @@
           "name": "TestStrToBool.test_none_handling",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_utilities.rs"
           }
         }

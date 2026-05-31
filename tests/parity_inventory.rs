@@ -38,9 +38,11 @@ const COMPLETED_SOURCE_FILES: &[&str] = &[
     "tests/unit/test_nbsp_fix.py",
     "tests/unit/test_plantuml_code_block_detection.py",
     "tests/unit/test_plantuml_conversion.py",
+    "tests/unit/test_template_placeholders.py",
     "tests/unit/utils/test_app_data_store_env.py",
     "tests/unit/utils/test_drawio_converter.py",
     "tests/unit/utils/test_table_converter.py",
+    "tests/unit/utils/test_type_converter.py",
 ];
 
 #[derive(Debug, Deserialize)]
