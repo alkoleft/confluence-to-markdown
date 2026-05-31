@@ -1,15 +1,22 @@
-use std::fs;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 
 use crate::config::AppConfig;
 use crate::confluence::{ConfluenceClient, Page};
+use crate::export_state::utilities::{
+    FilenameSanitizationOptions, parse_encode_setting, sanitize_filename_with_encode_map,
+};
 use crate::markdown::{
     ConfluenceUrlFrontmatterMode, MarkdownConversionOptions, PageLinkOptions, PageMarkdownOptions,
     PagePropertiesFormat, PagePropertiesReportFormat, PagePropertiesReportOptions,
     page_to_markdown_with_options,
 };
+use crate::output::save_file;
+
+const EXPORT_PATH_SEGMENT_ENCODING: &str =
+    r#""<":"_",">":"_",":":"_","\"":"_","/":"_","\\":"_","|":"_","?":"_","*":"_","[":"_","]":"_""#;
 
 #[derive(Debug)]
 pub enum ExportScope {
@@ -37,9 +44,13 @@ pub async fn export(
 ) -> Result<ExportStats> {
     let mut stats = ExportStats::default();
     let pages = resolve_pages(client, scope).await?;
+    let path_renderer = ExportPathRenderer::new(
+        &config.export.page_path,
+        filename_length_limit(config.export.filename_length),
+    );
 
     for page in pages {
-        match export_page(config, &page) {
+        match export_page_with_path_renderer(config, &page, &path_renderer) {
             Ok(()) => stats.exported += 1,
             Err(error) => {
                 stats.failed += 1;
@@ -73,7 +84,20 @@ async fn resolve_pages(client: &ConfluenceClient, scope: ExportScope) -> Result<
     Ok(pages)
 }
 
+#[cfg(test)]
 fn export_page(config: &AppConfig, page: &Page) -> Result<()> {
+    let path_renderer = ExportPathRenderer::new(
+        &config.export.page_path,
+        filename_length_limit(config.export.filename_length),
+    );
+    export_page_with_path_renderer(config, page, &path_renderer)
+}
+
+fn export_page_with_path_renderer(
+    config: &AppConfig,
+    page: &Page,
+    path_renderer: &ExportPathRenderer<'_>,
+) -> Result<()> {
     let page_properties_format =
         PagePropertiesFormat::from_config_value(&config.export.page_properties_format)
             .with_context(|| {
@@ -99,7 +123,7 @@ fn export_page(config: &AppConfig, page: &Page) -> Result<()> {
                     config.export.page_properties_report_format
                 )
             })?;
-    let relative_path = render_page_relative_path(&config.export.page_path, page);
+    let relative_path = path_renderer.render(page);
     let markdown = page_to_markdown_with_options(
         page,
         PageMarkdownOptions {
@@ -117,51 +141,102 @@ fn export_page(config: &AppConfig, page: &Page) -> Result<()> {
         },
     );
     let path = config.export.output_path.join(relative_path);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("failed to create {}", parent.display()))?;
-    }
-    fs::write(&path, markdown).with_context(|| format!("failed to write {}", path.display()))?;
+    save_file(&path, &markdown)?;
     Ok(())
 }
 
-#[cfg(test)]
-fn render_page_path(output_path: &std::path::Path, template: &str, page: &Page) -> PathBuf {
-    output_path.join(render_page_relative_path(template, page))
+struct ExportPathRenderer<'a> {
+    template: &'a str,
+    filename_length: usize,
+    segment_encoding: BTreeMap<String, String>,
 }
 
-fn render_page_relative_path(template: &str, page: &Page) -> PathBuf {
+impl<'a> ExportPathRenderer<'a> {
+    fn new(template: &'a str, filename_length: usize) -> Self {
+        Self {
+            template,
+            filename_length,
+            segment_encoding: parse_encode_setting(EXPORT_PATH_SEGMENT_ENCODING),
+        }
+    }
+
+    fn render(&self, page: &Page) -> PathBuf {
+        render_page_relative_path(
+            self.template,
+            page,
+            self.filename_length,
+            &self.segment_encoding,
+        )
+    }
+}
+
+#[cfg(test)]
+fn render_page_path(
+    output_path: &std::path::Path,
+    template: &str,
+    page: &Page,
+    filename_length: usize,
+) -> PathBuf {
+    let encoding = parse_encode_setting(EXPORT_PATH_SEGMENT_ENCODING);
+    output_path.join(render_page_relative_path(
+        template,
+        page,
+        filename_length,
+        &encoding,
+    ))
+}
+
+fn render_page_relative_path(
+    template: &str,
+    page: &Page,
+    filename_length: usize,
+    segment_encoding: &BTreeMap<String, String>,
+) -> PathBuf {
     let ancestor_titles = page
         .ancestors
         .iter()
-        .map(|title| sanitize_path_segment(title))
+        .map(|title| sanitize_path_segment(title, filename_length, segment_encoding))
         .collect::<Vec<_>>()
         .join("/");
     let relative = template
-        .replace("{space_key}", &sanitize_path_segment(&page.space_key))
-        .replace("{page_id}", &sanitize_path_segment(&page.id))
-        .replace("{page_title}", &sanitize_path_segment(&page.title))
+        .replace(
+            "{space_key}",
+            &sanitize_path_segment(&page.space_key, filename_length, segment_encoding),
+        )
+        .replace(
+            "{page_id}",
+            &sanitize_path_segment(&page.id, filename_length, segment_encoding),
+        )
+        .replace(
+            "{page_title}",
+            &sanitize_path_segment(&page.title, filename_length, segment_encoding),
+        )
         .replace("{ancestor_titles}", &ancestor_titles);
     PathBuf::from(relative)
 }
 
-fn sanitize_path_segment(value: &str) -> String {
-    let mut sanitized = value
-        .chars()
-        .map(|ch| match ch {
-            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' | '\0' | '[' | ']' => '_',
-            ch if ch.is_control() => '_',
-            ch => ch,
-        })
-        .collect::<String>()
-        .trim()
-        .trim_matches('.')
-        .to_string();
+fn sanitize_path_segment(
+    value: &str,
+    filename_length: usize,
+    segment_encoding: &BTreeMap<String, String>,
+) -> String {
+    let mut sanitized = sanitize_filename_with_encode_map(
+        value,
+        FilenameSanitizationOptions {
+            encoding: EXPORT_PATH_SEGMENT_ENCODING,
+            length: filename_length,
+            ..FilenameSanitizationOptions::default()
+        },
+        segment_encoding,
+    );
     if sanitized.is_empty() {
         sanitized = "_".to_string();
     }
-    sanitized.truncate(240);
     sanitized
+}
+
+fn filename_length_limit(length: u64) -> usize {
+    usize::try_from(length).unwrap_or(usize::MAX)
 }
 
 #[cfg(test)]
@@ -198,21 +273,49 @@ mod tests {
             Path::new("out"),
             "{space_key}/{ancestor_titles}/{page_title}.md",
             &page,
+            255,
         );
 
         assert_eq!(path, Path::new("out/DOC/Root/A_B_ Page.md"));
     }
 
     #[test]
+    fn export_page_applies_configured_filename_length_to_output_path() {
+        let output_path = temp_export_dir("ctm-filename-length");
+        let mut config = AppConfig::default();
+        config.export.output_path = output_path.clone();
+        config.export.page_path = "{space_key}/{page_title}.md".to_string();
+        config.export.filename_length = 4;
+        config.export.include_document_title = false;
+
+        let page = Page {
+            id: "42".to_string(),
+            title: "Very Long Page Title".to_string(),
+            space_key: "DOCS".to_string(),
+            page_type: "page".to_string(),
+            html: "body".to_string(),
+            body_storage: String::new(),
+            body_export: String::new(),
+            editor2: String::new(),
+            base_url: "https://example.test".to_string(),
+            web_url: None,
+            tiny_url: None,
+            version: None,
+            metadata: PageMetadata::default(),
+            ancestors: Vec::new(),
+        };
+
+        export_page(&config, &page).expect("export page");
+
+        let expected_path = output_path.join("DOCS/Very.md");
+        let markdown = fs::read_to_string(&expected_path).expect("read exported markdown");
+        let _ = fs::remove_dir_all(&output_path);
+        assert!(markdown.contains("body"), "{markdown}");
+    }
+
+    #[test]
     fn export_page_passes_page_properties_report_config_and_relative_path() {
-        let output_path = std::env::temp_dir().join(format!(
-            "ctm-page-properties-report-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("system clock after epoch")
-                .as_nanos()
-        ));
+        let output_path = temp_export_dir("ctm-page-properties-report");
         let mut config = AppConfig::default();
         config.export.output_path = output_path.clone();
         config.export.page_path = "{space_key}/{page_title}/{page_title}.md".to_string();
@@ -256,5 +359,16 @@ mod tests {
             "{markdown}"
         );
         assert!(markdown.contains("#tool-validation"), "{markdown}");
+    }
+
+    fn temp_export_dir(prefix: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "{prefix}-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("system clock after epoch")
+                .as_nanos()
+        ))
     }
 }

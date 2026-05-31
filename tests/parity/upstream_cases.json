@@ -2155,7 +2155,7 @@
           "name": "TestParseEncodeSetting.test_empty_string",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_utilities.rs"
           }
         },
@@ -2163,7 +2163,7 @@
           "name": "TestParseEncodeSetting.test_simple_mapping",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_utilities.rs"
           }
         },
@@ -2171,7 +2171,7 @@
           "name": "TestParseEncodeSetting.test_mixed_mapping",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_utilities.rs"
           }
         },
@@ -2179,7 +2179,7 @@
           "name": "TestParseEncodeSetting.test_equals_mapping",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_utilities.rs"
           }
         },
@@ -2187,7 +2187,7 @@
           "name": "TestParseEncodeSetting.test_special_characters",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_utilities.rs"
           }
         },
@@ -2195,7 +2195,7 @@
           "name": "TestParseEncodeSetting.test_invalid_json",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_utilities.rs"
           }
         },
@@ -2203,7 +2203,7 @@
           "name": "TestParseEncodeSetting.test_non_dict_json",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_utilities.rs"
           }
         },
@@ -2211,7 +2211,7 @@
           "name": "TestParseEncodeSetting.test_malformed_json",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_utilities.rs"
           }
         },
@@ -2219,7 +2219,7 @@
           "name": "TestSaveFile.test_save_string_content",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_utilities.rs"
           }
         },
@@ -2227,7 +2227,7 @@
           "name": "TestSaveFile.test_save_bytes_content",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_utilities.rs"
           }
         },
@@ -2235,7 +2235,7 @@
           "name": "TestSaveFile.test_create_parent_directories",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_utilities.rs"
           }
         },
@@ -2243,23 +2243,24 @@
           "name": "TestSaveFile.test_overwrite_existing_file",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_utilities.rs"
           }
         },
         {
           "name": "TestSaveFile.test_invalid_content_type",
           "mapping": {
-            "kind": "rust-parity-test",
-            "status": "planned",
-            "target": "tests/parity/export_state_utilities.rs"
+            "kind": "equivalent-observable-contract",
+            "status": "implemented",
+            "target": "src/output.rs",
+            "notes": "Python rejects unsupported content values at runtime with TypeError; Rust models save_file content as FileContent and accepts only types convertible into that enum, so unsupported content is rejected at the type boundary rather than by a runtime parity test."
           }
         },
         {
           "name": "TestSanitizeFilename.test_no_encoding_specified",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_utilities.rs"
           }
         },
@@ -2267,7 +2268,7 @@
           "name": "TestSanitizeFilename.test_with_encoding_mapping",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_utilities.rs"
           }
         },
@@ -2275,7 +2276,7 @@
           "name": "TestSanitizeFilename.test_with_encoding_mapping_lowercase",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_utilities.rs"
           }
         },
@@ -2283,7 +2284,7 @@
           "name": "TestSanitizeFilename.test_trim_trailing_spaces_and_dots",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_utilities.rs"
           }
         },
@@ -2291,7 +2292,7 @@
           "name": "TestSanitizeFilename.test_reserved_windows_names",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_utilities.rs"
           }
         },
@@ -2299,7 +2300,7 @@
           "name": "TestSanitizeFilename.test_filename_length_limit",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_utilities.rs"
           }
         },
@@ -2307,7 +2308,7 @@
           "name": "TestSanitizeFilename.test_complex_filename_sanitization",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_utilities.rs"
           }
         },
@@ -2315,7 +2316,7 @@
           "name": "TestSanitizeFilename.test_control_characters_removed",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_utilities.rs"
           }
         },
@@ -2323,7 +2324,7 @@
           "name": "TestSanitizeFilename.test_multiple_control_characters",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_utilities.rs"
           }
         },
@@ -2331,7 +2332,7 @@
           "name": "TestSanitizeKey.test_basic_string",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_utilities.rs"
           }
         },
@@ -2339,7 +2340,7 @@
           "name": "TestSanitizeKey.test_special_characters",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_utilities.rs"
           }
         },
@@ -2347,7 +2348,7 @@
           "name": "TestSanitizeKey.test_multiple_underscores_collapse",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_utilities.rs"
           }
         },
@@ -2355,7 +2356,7 @@
           "name": "TestSanitizeKey.test_trim_leading_trailing_underscores",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_utilities.rs"
           }
         },
@@ -2363,7 +2364,7 @@
           "name": "TestSanitizeKey.test_starts_with_number",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_utilities.rs"
           }
         },
@@ -2371,7 +2372,7 @@
           "name": "TestSanitizeKey.test_starts_with_special_character",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_utilities.rs"
           }
         },
@@ -2379,7 +2380,7 @@
           "name": "TestSanitizeKey.test_custom_connector",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_utilities.rs"
           }
         },
@@ -2387,7 +2388,7 @@
           "name": "TestSanitizeKey.test_already_valid_key",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_utilities.rs"
           }
         },
@@ -2395,7 +2396,7 @@
           "name": "TestSanitizeKey.test_empty_string",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_utilities.rs"
           }
         },
@@ -2403,7 +2404,7 @@
           "name": "TestSanitizeKey.test_only_special_characters",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_utilities.rs"
           }
         },
@@ -2411,7 +2412,7 @@
           "name": "TestGithubHeadingSlug.test_leading_hyphen_preserved",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_utilities.rs"
           }
         },
@@ -2419,7 +2420,7 @@
           "name": "TestGithubHeadingSlug.test_plain_heading",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_utilities.rs"
           }
         },
@@ -2427,7 +2428,7 @@
           "name": "TestGithubHeadingSlug.test_uppercase",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_utilities.rs"
           }
         },
@@ -2435,7 +2436,7 @@
           "name": "TestGithubHeadingSlug.test_special_chars_removed",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_utilities.rs"
           }
         },
@@ -2443,7 +2444,7 @@
           "name": "TestGithubHeadingSlug.test_multiple_spaces_collapsed",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_utilities.rs"
           }
         },
@@ -2451,7 +2452,7 @@
           "name": "TestGithubHeadingSlug.test_trailing_hyphen",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_utilities.rs"
           }
         },
@@ -2459,7 +2460,7 @@
           "name": "TestGithubHeadingSlug.test_empty_string",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_utilities.rs"
           }
         },
@@ -2467,7 +2468,7 @@
           "name": "TestEscapeCharacterClass.test_escape_backslash",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_utilities.rs"
           }
         },
@@ -2475,7 +2476,7 @@
           "name": "TestEscapeCharacterClass.test_escape_dash",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_utilities.rs"
           }
         },
@@ -2483,7 +2484,7 @@
           "name": "TestEscapeCharacterClass.test_escape_right_bracket",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_utilities.rs"
           }
         },
@@ -2491,7 +2492,7 @@
           "name": "TestEscapeCharacterClass.test_escape_caret",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_utilities.rs"
           }
         },
@@ -2499,7 +2500,7 @@
           "name": "TestEscapeCharacterClass.test_escape_multiple_characters",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_utilities.rs"
           }
         },
@@ -2507,7 +2508,7 @@
           "name": "TestEscapeCharacterClass.test_no_special_characters",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_utilities.rs"
           }
         },
@@ -2515,7 +2516,7 @@
           "name": "TestEscapeCharacterClass.test_mixed_characters",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_utilities.rs"
           }
         },
@@ -2523,7 +2524,7 @@
           "name": "TestEscapeCharacterClass.test_empty_string",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_utilities.rs"
           }
         }
