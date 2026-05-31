@@ -2785,9 +2785,10 @@
         {
           "name": "TestConfluenceLockSave.test_save_windows_permission_error_fallback",
           "mapping": {
-            "kind": "rust-parity-test",
-            "status": "planned",
-            "target": "tests/parity/export_state_lockfile.rs"
+            "kind": "equivalent-observable-contract",
+            "status": "implemented",
+            "target": "src/export_state/lockfile.rs",
+            "notes": "Covered by the lockfile module atomic-write test `permission_denied_replace_falls_back_for_missing_destination`, which injects the Windows-style rename PermissionDenied path deterministically without exposing test-only hooks in the public API."
           }
         },
         {
@@ -2801,9 +2802,10 @@
         {
           "name": "TestConfluenceLockSave.test_save_preserves_original_on_error",
           "mapping": {
-            "kind": "rust-parity-test",
-            "status": "planned",
-            "target": "tests/parity/export_state_lockfile.rs"
+            "kind": "equivalent-observable-contract",
+            "status": "implemented",
+            "target": "src/export_state/lockfile.rs",
+            "notes": "Covered by lockfile module atomic-write failure tests that preserve or restore the original file and clean temporary backup files after rename errors."
           }
         },
         {

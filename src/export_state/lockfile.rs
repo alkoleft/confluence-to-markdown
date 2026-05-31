@@ -712,8 +712,8 @@ fn atomic_write_with_rename(
         fs::write(&tmp_path, content)?;
         match rename(&tmp_path, path) {
             Ok(()) => Ok(()),
-            Err(error) if error.kind() == io::ErrorKind::PermissionDenied && path.exists() => {
-                replace_with_backup(&tmp_path, path, &mut rename)
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                replace_after_permission_denied(&tmp_path, path, &mut rename)
             }
             Err(error) => Err(error),
         }
@@ -722,6 +722,17 @@ fn atomic_write_with_rename(
         let _ = fs::remove_file(&tmp_path);
     }
     result
+}
+
+fn replace_after_permission_denied(
+    tmp_path: &Path,
+    path: &Path,
+    rename: &mut impl FnMut(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
+    if path.exists() {
+        return replace_with_backup(tmp_path, path, rename);
+    }
+    rename(tmp_path, path)
 }
 
 fn replace_with_backup(
@@ -807,6 +818,28 @@ mod tests {
     use std::cell::Cell;
 
     use super::*;
+
+    #[test]
+    fn permission_denied_replace_falls_back_for_missing_destination() {
+        let workspace = temp_workspace("lockfile-permission-fallback-missing");
+        let path = workspace.join("confluence-lock.json");
+        let calls = Cell::new(0);
+
+        atomic_write_with_rename(&path, "new", |from, to| {
+            calls.set(calls.get() + 1);
+            if calls.get() == 1 {
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied, "held"));
+            }
+            fs::rename(from, to)
+        })
+        .expect("fallback should create file");
+
+        assert_eq!(fs::read_to_string(&path).expect("read created"), "new");
+        assert_eq!(calls.get(), 2);
+        assert!(tmp_files(&workspace, "tmp").is_empty());
+        assert!(tmp_files(&workspace, "bak").is_empty());
+        let _ = fs::remove_dir_all(workspace);
+    }
 
     #[test]
     fn permission_denied_replace_falls_back_after_backing_up_original() {
