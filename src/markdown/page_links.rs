@@ -46,7 +46,10 @@ pub struct Preprocessed {
 
 #[must_use]
 pub fn preprocess(html: &str, options: PageLinkOptions<'_>) -> Preprocessed {
-    if options.targets.is_empty() && options.base_url.is_empty() {
+    if options.targets.is_empty()
+        && options.base_url.is_empty()
+        && options.style != PageLinkStyle::Wiki
+    {
         return Preprocessed {
             html: html.to_string(),
             replacements: Vec::new(),
@@ -56,6 +59,13 @@ pub fn preprocess(html: &str, options: PageLinkOptions<'_>) -> Preprocessed {
     let document = Document::fragment(html);
     let mut replacements = Vec::new();
     for node in document.select("a").nodes().to_vec() {
+        if options.style == PageLinkStyle::Wiki
+            && let Some(anchor) = wiki_anchor_link(&node)
+        {
+            replace_with_placeholder(&node, &mut replacements, anchor);
+            continue;
+        }
+
         if let Some(autolink) = external_autolink(&node, options.base_url) {
             replace_with_placeholder(&node, &mut replacements, autolink);
             continue;
@@ -270,4 +280,11 @@ fn replace_with_placeholder(
     let placeholder = format!("CTM_PAGE_LINK_PLACEHOLDER_{}", replacements.len());
     replacements.push(replacement);
     node.replace_with_html(format!("<span>{placeholder}</span>"));
+}
+
+fn wiki_anchor_link(node: &dom_query::Node<'_>) -> Option<String> {
+    let href = node.attr("href")?;
+    href.strip_prefix('#')?;
+    let text = node.text().trim().to_string();
+    (!text.is_empty()).then(|| format!("[[#{text}]]"))
 }

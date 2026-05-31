@@ -357,7 +357,7 @@
           "name": "TestAnchorLinkConversion.test_wiki_anchor_uses_link_text",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/conversion_confluence.rs"
           }
         },

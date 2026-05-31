@@ -50,6 +50,21 @@ fn anchor_links_use_markdown_heading_slug_from_href() {
 }
 
 #[test]
+fn wiki_anchor_links_use_link_text_as_anchor_target() {
+    let result = storage_body_to_markdown_with_page_links(
+        r##"<a href="#1.-Request-Service">Request Service</a>"##,
+        PageLinkOptions {
+            style: PageLinkStyle::Wiki,
+            base_url: "",
+            source_path: None,
+            targets: &[],
+        },
+    );
+
+    assert_eq!(result, "[[#Request Service]]");
+}
+
+#[test]
 fn rich_confluence_spans_preserve_highlights_font_colors_and_status_badges() {
     let highlight = storage_body_to_markdown(
         r#"<p><span style="background-color: rgb(248,230,160);">hello</span></p>"#,
