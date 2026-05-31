@@ -92,6 +92,7 @@ impl PageMarkdownOptions<'_> {
 pub struct MarkdownConversionOptions {
     pub rich_formatting: RichFormattingOptions,
     pub tables: TableConversionOptions,
+    pub image_captions: bool,
 }
 
 impl MarkdownConversionOptions {
@@ -100,6 +101,7 @@ impl MarkdownConversionOptions {
         Self {
             rich_formatting: RichFormattingOptions::default_enabled(),
             tables: TableConversionOptions::default_enabled(),
+            image_captions: false,
         }
     }
 }
@@ -448,7 +450,10 @@ pub fn storage_body_to_markdown_with_context_and_options(
     let html = preprocess_confluence_include_macros(&html, editor2, include_macro_mode);
     let html = preprocess_confluence_plantuml(&html, editor2, body_storage);
     let html = preprocess_confluence_alerts(&html, editor2);
-    let page_links = page_links::preprocess(&html, page_links);
+    let image_captions =
+        image_captions::preprocess(&html, body_storage, conversion_options.image_captions);
+    let html = image_captions.html.as_ref();
+    let page_links = page_links::preprocess(html, page_links);
     let html = page_links.html.as_str();
     let rich_formatting = rich_formatting::preprocess(
         html,
@@ -473,7 +478,8 @@ pub fn storage_body_to_markdown_with_context_and_options(
     let markdown = tables::replace_placeholders(markdown.trim(), &table_replacements);
     let markdown = rich_formatting::replace_placeholders(&markdown, &rich_formatting);
     let markdown = page_links::replace_placeholders(&markdown, &page_links);
-    rich_formatting::escape_plain_square_brackets(&markdown)
+    let markdown = image_captions::replace_placeholders(&markdown, &image_captions);
+    rich_formatting::escape_plain_square_brackets(markdown.as_ref())
 }
 
 #[must_use]

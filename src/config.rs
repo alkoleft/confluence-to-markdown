@@ -119,6 +119,8 @@ pub struct ExportConfig {
     pub confluence_url_in_frontmatter: String,
     #[serde(default)]
     pub page_metadata_in_frontmatter: bool,
+    #[serde(default)]
+    pub image_captions: bool,
     #[serde(default = "default_page_properties_format")]
     pub page_properties_format: String,
     #[serde(default = "default_page_properties_report_format")]
@@ -154,6 +156,7 @@ impl Default for ExportConfig {
             comments_export: default_comments_export(),
             confluence_url_in_frontmatter: default_confluence_url_in_frontmatter(),
             page_metadata_in_frontmatter: false,
+            image_captions: false,
             page_properties_format: default_page_properties_format(),
             page_properties_report_format: default_page_properties_report_format(),
             filename_length: default_filename_length(),
@@ -192,6 +195,7 @@ struct RawExportConfig {
     inline_comments: Option<bool>,
     confluence_url_in_frontmatter: Option<String>,
     page_metadata_in_frontmatter: Option<bool>,
+    image_captions: Option<bool>,
     page_properties_format: Option<String>,
     page_properties_report_format: Option<String>,
     page_properties_as_front_matter: Option<bool>,
@@ -247,6 +251,7 @@ impl RawExportConfig {
                 .confluence_url_in_frontmatter
                 .unwrap_or_else(default_confluence_url_in_frontmatter),
             page_metadata_in_frontmatter: self.page_metadata_in_frontmatter.unwrap_or(false),
+            image_captions: self.image_captions.unwrap_or(false),
             page_properties_format,
             page_properties_report_format: self
                 .page_properties_report_format
@@ -453,6 +458,9 @@ impl ConfigStore {
             }
             "export.page_metadata_in_frontmatter" => {
                 self.config.export.page_metadata_in_frontmatter = as_bool(value, key)?;
+            }
+            "export.image_captions" => {
+                self.config.export.image_captions = as_bool(value, key)?;
             }
             "export.page_properties_format" => {
                 self.config.export.page_properties_format =
@@ -667,6 +675,11 @@ fn apply_export_env_vars(
     apply_bool_env(
         &mut export.page_metadata_in_frontmatter,
         "CME_EXPORT__PAGE_METADATA_IN_FRONTMATTER",
+        &get,
+    )?;
+    apply_bool_env(
+        &mut export.image_captions,
+        "CME_EXPORT__IMAGE_CAPTIONS",
         &get,
     )?;
     if let Some(value) = get("CME_EXPORT__PAGE_PROPERTIES_FORMAT") {

@@ -136,7 +136,10 @@ fn export_page_with_path_renderer(
             },
             confluence_url_mode,
             include_page_metadata: config.export.page_metadata_in_frontmatter,
-            conversion: MarkdownConversionOptions::default(),
+            conversion: MarkdownConversionOptions {
+                image_captions: config.export.image_captions,
+                ..MarkdownConversionOptions::default()
+            },
             page_links: PageLinkOptions::disabled(),
         },
     );
@@ -359,6 +362,43 @@ mod tests {
             "{markdown}"
         );
         assert!(markdown.contains("#tool-validation"), "{markdown}");
+    }
+
+    #[test]
+    fn export_page_passes_image_caption_config_to_markdown() {
+        let output_path = temp_export_dir("ctm-image-captions");
+        let mut config = AppConfig::default();
+        config.export.output_path = output_path.clone();
+        config.export.page_path = "{space_key}/{page_title}.md".to_string();
+        config.export.include_document_title = false;
+        config.export.image_captions = true;
+
+        let page = Page {
+            id: "42".to_string(),
+            title: "Test Page".to_string(),
+            space_key: "DOCS".to_string(),
+            page_type: "page".to_string(),
+            html: r#"<img data-media-id="abc-guid-111" src="/download/testbild.jpeg" alt="">"#
+                .to_string(),
+            body_storage: r#"<ac:image><ri:attachment ri:filename="testbild.jpeg"/><ac:caption><ac:plain-text-body><![CDATA[My Caption]]></ac:plain-text-body></ac:caption></ac:image>"#
+                .to_string(),
+            body_export: String::new(),
+            editor2: String::new(),
+            base_url: "https://example.test".to_string(),
+            web_url: None,
+            tiny_url: None,
+            version: None,
+            metadata: PageMetadata::default(),
+            ancestors: Vec::new(),
+        };
+
+        export_page(&config, &page).expect("export page");
+
+        let path = output_path.join("DOCS/Test Page.md");
+        let markdown = fs::read_to_string(&path).expect("read exported markdown");
+        let _ = fs::remove_dir_all(&output_path);
+        assert!(markdown.contains("![]("), "{markdown}");
+        assert!(markdown.contains("*My Caption*"), "{markdown}");
     }
 
     fn temp_export_dir(prefix: &str) -> std::path::PathBuf {

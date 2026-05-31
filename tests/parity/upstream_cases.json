@@ -525,7 +525,7 @@
           "name": "TestImageCaptionsInConvertImg.test_caption_rendered_as_italic_below_image",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/conversion_confluence.rs"
           }
         },
@@ -533,7 +533,7 @@
           "name": "TestImageCaptionsInConvertImg.test_caption_disabled_preserves_original_alt",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/conversion_confluence.rs"
           }
         },

@@ -1,13 +1,15 @@
 use confluence_to_markdown::config::AppConfig;
 use confluence_to_markdown::confluence::{ConfluenceClient, ConfluenceRef, Page, PageMetadata};
 use confluence_to_markdown::markdown::{
-    ConfluenceUrlFrontmatterMode, MarkdownConversionOptions, PageLinkOptions, PageLinkStyle,
-    PageLinkTarget, PageMarkdownOptions, PagePropertiesFormat, PagePropertiesReportFormat,
-    PagePropertiesReportOptions, RichFormattingOptions, TableConversionOptions,
-    convert_page_properties, page_to_markdown, page_to_markdown_with_options, parse_image_captions,
-    storage_body_to_markdown, storage_body_to_markdown_with_options,
+    ConfluenceUrlFrontmatterMode, IncludeMacroMode, MarkdownConversionOptions, PageLinkOptions,
+    PageLinkStyle, PageLinkTarget, PageMarkdownOptions, PagePropertiesFormat,
+    PagePropertiesReportFormat, PagePropertiesReportOptions, RichFormattingOptions,
+    TableConversionOptions, convert_page_properties, page_to_markdown,
+    page_to_markdown_with_options, parse_image_captions, storage_body_to_markdown,
+    storage_body_to_markdown_with_context_and_options, storage_body_to_markdown_with_options,
     storage_body_to_markdown_with_page_links,
 };
+use std::fmt::Write as _;
 
 #[test]
 fn confluence_inventory_preserves_source_metadata() {
@@ -303,6 +305,190 @@ fn image_caption_metadata_handles_attributes_missing_captions_and_mixed_images()
     assert!(!captions.contains_key("b.png"));
 
     assert!(parse_image_captions("").is_empty());
+}
+
+#[test]
+fn image_caption_enabled_renders_italic_caption_below_image() {
+    let result = storage_body_to_markdown_with_context_and_options(
+        r#"<img data-media-id="abc-guid-111" src="/download/testbild.jpeg" alt="">"#,
+        "",
+        r#"<ac:image><ri:attachment ri:filename="testbild.jpeg"/><ac:caption><ac:plain-text-body><![CDATA[My Caption]]></ac:plain-text-body></ac:caption></ac:image>"#,
+        IncludeMacroMode::Inline,
+        MarkdownConversionOptions {
+            image_captions: true,
+            ..Default::default()
+        },
+        PageLinkOptions::disabled(),
+    );
+
+    assert!(result.contains("![]("), "{result}");
+    assert!(result.contains("*My Caption*"), "{result}");
+    let lines = result.lines().collect::<Vec<_>>();
+    let image_line = lines
+        .iter()
+        .position(|line| line.contains("![]("))
+        .expect("image line");
+    assert_eq!(lines.get(image_line + 1), Some(&"*My Caption*"));
+}
+
+#[test]
+fn image_caption_matching_handles_url_encoding_queries_and_placeholder_text() {
+    let result = storage_body_to_markdown_with_context_and_options(
+        r#"<p>CTM_IMAGE_CAPTION_PLACEHOLDER_0_0</p><img data-media-id="abc-guid-222" src="/download/My%20Image.png?version=1" alt="">"#,
+        "",
+        r#"<ac:image><ri:attachment ri:filename="My Image.png"/><ac:caption><ac:plain-text-body><![CDATA[Encoded Caption]]></ac:plain-text-body></ac:caption></ac:image>"#,
+        IncludeMacroMode::Inline,
+        MarkdownConversionOptions {
+            image_captions: true,
+            ..Default::default()
+        },
+        PageLinkOptions::disabled(),
+    );
+
+    assert!(
+        result.contains("CTM_IMAGE_CAPTION_PLACEHOLDER_0_0"),
+        "{result}"
+    );
+    assert!(result.contains("*Encoded Caption*"), "{result}");
+    let lines = result.lines().collect::<Vec<_>>();
+    let image_line = lines
+        .iter()
+        .position(|line| line.contains("![]("))
+        .expect("image line");
+    assert_eq!(lines.get(image_line + 1), Some(&"*Encoded Caption*"));
+}
+
+#[test]
+fn image_caption_placeholders_do_not_overlap_after_ten_images() {
+    let mut html = String::new();
+    let mut storage = String::new();
+    for index in 0..11 {
+        write!(
+            html,
+            r#"<img data-media-id="guid-{index}" src="/download/{index}.png" alt="Image {index}">"#
+        )
+        .expect("write HTML fixture");
+        write!(
+            storage,
+            r#"<ac:image><ri:attachment ri:filename="{index}.png"/><ac:caption><ac:plain-text-body><![CDATA[Caption {index}]]></ac:plain-text-body></ac:caption></ac:image>"#
+        )
+        .expect("write storage fixture");
+    }
+
+    let result = storage_body_to_markdown_with_context_and_options(
+        &html,
+        "",
+        &storage,
+        IncludeMacroMode::Inline,
+        MarkdownConversionOptions {
+            image_captions: true,
+            ..Default::default()
+        },
+        PageLinkOptions::disabled(),
+    );
+
+    for index in 0..11 {
+        assert!(result.contains(&format!("![Image {index}](")), "{result}");
+        assert!(result.contains(&format!("*Caption {index}*")), "{result}");
+    }
+    assert!(
+        !result.contains("CTM_IMAGE_CAPTION_PLACEHOLDER"),
+        "{result}"
+    );
+}
+
+#[test]
+fn image_caption_placeholder_prefix_ignores_caption_text_collisions() {
+    let result = storage_body_to_markdown_with_context_and_options(
+        r#"<img data-media-id="guid-a" src="/download/a.png" alt="A"><img data-media-id="guid-b" src="/download/b.png" alt="B">"#,
+        "",
+        r#"<ac:image><ri:attachment ri:filename="a.png"/><ac:caption><ac:plain-text-body><![CDATA[CTM_IMAGE_CAPTION_PLACEHOLDER_0_1__]]></ac:plain-text-body></ac:caption></ac:image><ac:image><ri:attachment ri:filename="b.png"/><ac:caption><ac:plain-text-body><![CDATA[Second]]></ac:plain-text-body></ac:caption></ac:image>"#,
+        IncludeMacroMode::Inline,
+        MarkdownConversionOptions {
+            image_captions: true,
+            ..Default::default()
+        },
+        PageLinkOptions::disabled(),
+    );
+
+    assert!(
+        result.contains("*CTM_IMAGE_CAPTION_PLACEHOLDER_0_1__*"),
+        "{result}"
+    );
+    assert!(result.contains("*Second*"), "{result}");
+}
+
+#[test]
+fn image_caption_disabled_preserves_original_alt_without_caption() {
+    let result = storage_body_to_markdown_with_context_and_options(
+        r#"<img data-media-id="abc-guid-111" src="/download/testbild.jpeg" alt="Original Alt">"#,
+        "",
+        r#"<ac:image><ri:attachment ri:filename="testbild.jpeg"/><ac:caption><ac:plain-text-body><![CDATA[My Caption]]></ac:plain-text-body></ac:caption></ac:image>"#,
+        IncludeMacroMode::Inline,
+        MarkdownConversionOptions::default(),
+        PageLinkOptions::disabled(),
+    );
+
+    assert!(result.contains("![Original Alt]("), "{result}");
+    assert!(!result.contains("My Caption"), "{result}");
+}
+
+#[test]
+fn image_caption_inside_table_cell_keeps_markdown_row_single_line() {
+    let result = storage_body_to_markdown_with_context_and_options(
+        r#"<table><tr><td><img data-media-id="guid-a" src="/download/a.png" alt="A"></td></tr></table>"#,
+        "",
+        r#"<ac:image><ri:attachment ri:filename="a.png"/><ac:caption><ac:plain-text-body><![CDATA[A | B]]></ac:plain-text-body></ac:caption></ac:image>"#,
+        IncludeMacroMode::Inline,
+        MarkdownConversionOptions {
+            image_captions: true,
+            ..Default::default()
+        },
+        PageLinkOptions::disabled(),
+    );
+
+    let image_row = result
+        .lines()
+        .find(|line| line.contains("![A]("))
+        .expect("image table row");
+    assert_eq!(image_row, r"| ![A](/download/a.png)<br/>*A \| B* |");
+    assert!(!result.lines().any(|line| line == "*A | B*"), "{result}");
+}
+
+#[test]
+fn image_caption_skips_external_image_with_same_filename() {
+    let result = storage_body_to_markdown_with_context_and_options(
+        r#"<img src="https://cdn.example.test/download/a.png" alt="External">"#,
+        "",
+        r#"<ac:image><ri:attachment ri:filename="a.png"/><ac:caption><ac:plain-text-body><![CDATA[Attachment Caption]]></ac:plain-text-body></ac:caption></ac:image>"#,
+        IncludeMacroMode::Inline,
+        MarkdownConversionOptions {
+            image_captions: true,
+            ..Default::default()
+        },
+        PageLinkOptions::disabled(),
+    );
+
+    assert!(result.contains("![External]("), "{result}");
+    assert!(!result.contains("Attachment Caption"), "{result}");
+}
+
+#[test]
+fn image_caption_matches_attachment_alias_when_src_uses_generated_name() {
+    let result = storage_body_to_markdown_with_context_and_options(
+        r#"<img data-linked-resource-type="attachment" data-linked-resource-default-alias="a.png" src="/wiki/download/thumbnails/42/generated-preview" alt="A">"#,
+        "",
+        r#"<ac:image><ri:attachment ri:filename="a.png"/><ac:caption><ac:plain-text-body><![CDATA[Alias Caption]]></ac:plain-text-body></ac:caption></ac:image>"#,
+        IncludeMacroMode::Inline,
+        MarkdownConversionOptions {
+            image_captions: true,
+            ..Default::default()
+        },
+        PageLinkOptions::disabled(),
+    );
+
+    assert!(result.contains("![A]("), "{result}");
+    assert!(result.contains("*Alias Caption*"), "{result}");
 }
 
 const DETAILS_HTML: &str = r#"

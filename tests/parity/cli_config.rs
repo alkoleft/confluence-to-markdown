@@ -63,6 +63,7 @@ fn config_list_outputs_yaml_sections() {
     assert!(value.get("auth").is_some());
     assert!(value.get("export").is_some());
     assert!(value.get("connection_config").is_some());
+    assert_eq!(value["export"]["image_captions"], false);
 }
 
 #[test]
@@ -134,6 +135,7 @@ fn env_overrides_take_precedence_without_persisting_to_config_file() {
         .env("CME_EXPORT__COMMENTS_EXPORT", "all")
         .env("CME_EXPORT__CONFLUENCE_URL_IN_FRONTMATTER", "both")
         .env("CME_EXPORT__PAGE_METADATA_IN_FRONTMATTER", "true")
+        .env("CME_EXPORT__IMAGE_CAPTIONS", "true")
         .env(
             "CME_EXPORT__PAGE_PROPERTIES_FORMAT",
             "dataview-inline-field",
@@ -167,6 +169,7 @@ fn env_overrides_take_precedence_without_persisting_to_config_file() {
     assert_eq!(value["export"]["comments_export"], "all");
     assert_eq!(value["export"]["confluence_url_in_frontmatter"], "both");
     assert_eq!(value["export"]["page_metadata_in_frontmatter"], true);
+    assert_eq!(value["export"]["image_captions"], true);
     assert_eq!(
         value["export"]["page_properties_format"],
         "dataview-inline-field"
@@ -190,6 +193,32 @@ fn env_overrides_take_precedence_without_persisting_to_config_file() {
     assert!(stored.contains("\"log_level\": \"WARNING\""));
     assert!(!stored.contains("ERROR"));
     assert!(!stored.contains("/some/custom/export"));
+}
+
+#[test]
+fn config_set_supports_image_captions() {
+    let path = temp_config_path("image-captions");
+    let output = Command::new(binary())
+        .arg("--config")
+        .arg(&path)
+        .args(["config", "set", "export.image_captions=true"])
+        .output()
+        .expect("run config set");
+
+    assert!(output.status.success(), "status: {:?}", output.status);
+    let stored = fs::read_to_string(&path).expect("read written config");
+    let _ = fs::remove_file(&path);
+    let value: serde_json::Value = serde_json::from_str(&stored).expect("config JSON");
+    assert_eq!(value["export"]["image_captions"], true);
+}
+
+#[test]
+fn export_config_deserializes_image_captions_from_config_file() {
+    let config: ExportConfig =
+        serde_json::from_value(json!({ "image_captions": true })).expect("deserialize config");
+
+    assert!(config.image_captions);
+    assert!(!ExportConfig::default().image_captions);
 }
 
 #[test]
