@@ -35,6 +35,8 @@ mod export_orchestration;
 mod export_state;
 #[path = "parity/export_state_attachment_paths.rs"]
 mod export_state_attachment_paths;
+#[path = "parity/export_state_page_registry.rs"]
+mod export_state_page_registry;
 #[path = "parity/export_state_template_placeholders.rs"]
 mod export_state_template_placeholders;
 #[path = "parity/export_state_utilities.rs"]

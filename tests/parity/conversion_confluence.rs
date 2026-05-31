@@ -1,11 +1,12 @@
 use confluence_to_markdown::config::AppConfig;
 use confluence_to_markdown::confluence::{ConfluenceClient, ConfluenceRef, Page, PageMetadata};
 use confluence_to_markdown::markdown::{
-    ConfluenceUrlFrontmatterMode, MarkdownConversionOptions, PageMarkdownOptions,
-    PagePropertiesFormat, PagePropertiesReportFormat, PagePropertiesReportOptions,
-    RichFormattingOptions, TableConversionOptions, convert_page_properties, page_to_markdown,
-    page_to_markdown_with_options, parse_image_captions, storage_body_to_markdown,
-    storage_body_to_markdown_with_options,
+    ConfluenceUrlFrontmatterMode, MarkdownConversionOptions, PageLinkOptions, PageLinkStyle,
+    PageLinkTarget, PageMarkdownOptions, PagePropertiesFormat, PagePropertiesReportFormat,
+    PagePropertiesReportOptions, RichFormattingOptions, TableConversionOptions,
+    convert_page_properties, page_to_markdown, page_to_markdown_with_options, parse_image_captions,
+    storage_body_to_markdown, storage_body_to_markdown_with_options,
+    storage_body_to_markdown_with_page_links,
 };
 
 #[test]
@@ -375,6 +376,7 @@ fn page_markdown_applies_page_properties_format_to_real_output() {
             confluence_url_mode: ConfluenceUrlFrontmatterMode::None,
             include_page_metadata: true,
             conversion: MarkdownConversionOptions::default(),
+            page_links: PageLinkOptions::disabled(),
         },
     );
 
@@ -543,6 +545,7 @@ fn page_properties_report_dataview_renders_query_from_macro_attributes() {
             confluence_url_mode: ConfluenceUrlFrontmatterMode::None,
             include_page_metadata: false,
             conversion: MarkdownConversionOptions::default(),
+            page_links: PageLinkOptions::disabled(),
         },
     );
 
@@ -604,6 +607,7 @@ fn page_properties_report_current_content_ancestor_uses_current_page_folder() {
             confluence_url_mode: ConfluenceUrlFrontmatterMode::None,
             include_page_metadata: false,
             conversion: MarkdownConversionOptions::default(),
+            page_links: PageLinkOptions::disabled(),
         },
     );
 
@@ -660,6 +664,7 @@ fn page_properties_report_dataview_accepts_compact_current_parent_cql() {
             confluence_url_mode: ConfluenceUrlFrontmatterMode::None,
             include_page_metadata: false,
             conversion: MarkdownConversionOptions::default(),
+            page_links: PageLinkOptions::disabled(),
         },
     );
 
@@ -711,6 +716,7 @@ fn page_properties_report_dataview_omits_current_folder_for_other_parent() {
             confluence_url_mode: ConfluenceUrlFrontmatterMode::None,
             include_page_metadata: false,
             conversion: MarkdownConversionOptions::default(),
+            page_links: PageLinkOptions::disabled(),
         },
     );
 
@@ -753,6 +759,7 @@ fn page_properties_report_frozen_keeps_rendered_table() {
             confluence_url_mode: ConfluenceUrlFrontmatterMode::None,
             include_page_metadata: false,
             conversion: MarkdownConversionOptions::default(),
+            page_links: PageLinkOptions::disabled(),
         },
     );
 
@@ -812,6 +819,7 @@ fn page_properties_report_frozen_matches_rendered_table_by_cql() {
             confluence_url_mode: ConfluenceUrlFrontmatterMode::None,
             include_page_metadata: false,
             conversion: MarkdownConversionOptions::default(),
+            page_links: PageLinkOptions::disabled(),
         },
     );
 
@@ -827,6 +835,213 @@ fn page_from_url_prefers_legacy_page_id_query_parameter() {
 
     assert_eq!(reference.base_url, "https://wiki.example.com");
     assert_eq!(reference.page_id.as_deref(), Some("317425825"));
+}
+
+#[test]
+fn unique_page_title_emits_short_wiki_link() {
+    let targets = [PageLinkTarget {
+        page_id: "101",
+        title: "Unique Page",
+        export_path: "ALPHA/Unique Page.md",
+        title_is_ambiguous: false,
+    }];
+
+    let result = storage_body_to_markdown_with_page_links(
+        r#"<a data-linked-resource-type="page" data-linked-resource-id="101">x</a>"#,
+        PageLinkOptions {
+            style: PageLinkStyle::Wiki,
+            base_url: "https://example.com",
+            source_path: Some("ALPHA/Source.md"),
+            targets: &targets,
+        },
+    );
+
+    assert_eq!(result, "[[Unique Page]]");
+}
+
+#[test]
+fn colliding_page_title_emits_path_qualified_wiki_link() {
+    let targets = [PageLinkTarget {
+        page_id: "201",
+        title: "Shared Title",
+        export_path: "ALPHA/Shared Title.md",
+        title_is_ambiguous: true,
+    }];
+
+    let result = storage_body_to_markdown_with_page_links(
+        r#"<a data-linked-resource-type="page" data-linked-resource-id="201">x</a>"#,
+        PageLinkOptions {
+            style: PageLinkStyle::Wiki,
+            base_url: "https://example.com",
+            source_path: Some("BETA/Source.md"),
+            targets: &targets,
+        },
+    );
+
+    assert_eq!(result, "[[ALPHA/Shared Title|Shared Title]]");
+}
+
+#[test]
+fn relative_page_link_uses_target_href_without_wiki_disambiguation() {
+    let targets = [PageLinkTarget {
+        page_id: "201",
+        title: "Shared Title",
+        export_path: "ALPHA/Shared Title.md",
+        title_is_ambiguous: true,
+    }];
+
+    let result = storage_body_to_markdown_with_page_links(
+        r#"<a data-linked-resource-type="page" data-linked-resource-id="201">x</a>"#,
+        PageLinkOptions {
+            style: PageLinkStyle::Relative,
+            base_url: "https://example.com",
+            source_path: Some("ALPHA/Source.md"),
+            targets: &targets,
+        },
+    );
+
+    assert_eq!(result, "[Shared Title](Shared%20Title.md)");
+}
+
+#[test]
+fn absolute_url_same_host_resolves_page_link() {
+    let targets = [PageLinkTarget {
+        page_id: "1437663233",
+        title: "Linked Page",
+        export_path: "STRUCT/Linked Page.md",
+        title_is_ambiguous: false,
+    }];
+
+    let result = storage_body_to_markdown_with_page_links(
+        r#"<a href="https://example.com/wiki/spaces/STRUCT/pages/1437663233">https://example.com/wiki/spaces/STRUCT/pages/1437663233</a>"#,
+        PageLinkOptions {
+            style: PageLinkStyle::Wiki,
+            base_url: "https://example.com",
+            source_path: Some("STRUCT/Source.md"),
+            targets: &targets,
+        },
+    );
+
+    assert_eq!(result, "[[Linked Page]]");
+}
+
+#[test]
+fn absolute_url_different_host_is_left_unchanged() {
+    let result = storage_body_to_markdown_with_page_links(
+        r#"<a href="https://other.atlassian.net/wiki/spaces/X/pages/9/T">https://other.atlassian.net/wiki/spaces/X/pages/9/T</a>"#,
+        PageLinkOptions {
+            style: PageLinkStyle::Wiki,
+            base_url: "https://example.com",
+            source_path: Some("X/Source.md"),
+            targets: &[],
+        },
+    );
+
+    assert_eq!(
+        result,
+        "<https://other.atlassian.net/wiki/spaces/X/pages/9/T>"
+    );
+}
+
+#[test]
+fn absolute_url_outside_confluence_base_is_left_unchanged() {
+    let targets = [PageLinkTarget {
+        page_id: "9",
+        title: "Remote Page",
+        export_path: "X/Remote Page.md",
+        title_is_ambiguous: false,
+    }];
+
+    for (base_url, href) in [
+        (
+            "https://example.com/confluence",
+            "https://example.com/jira/spaces/X/pages/9/T",
+        ),
+        (
+            "https://example.com/confluence",
+            "http://example.com/confluence/spaces/X/pages/9/T",
+        ),
+        (
+            "https://example.com:8443/confluence",
+            "https://example.com/confluence/spaces/X/pages/9/T",
+        ),
+    ] {
+        let html = format!(r#"<a href="{href}">{href}</a>"#);
+        let result = storage_body_to_markdown_with_page_links(
+            &html,
+            PageLinkOptions {
+                style: PageLinkStyle::Wiki,
+                base_url,
+                source_path: Some("X/Source.md"),
+                targets: &targets,
+            },
+        );
+
+        assert_eq!(result, format!("<{href}>"));
+    }
+}
+
+#[test]
+fn data_page_link_outside_confluence_base_is_left_unchanged() {
+    let targets = [PageLinkTarget {
+        page_id: "9",
+        title: "Remote Page",
+        export_path: "X/Remote Page.md",
+        title_is_ambiguous: false,
+    }];
+
+    for (base_url, href) in [
+        (
+            "https://example.com/confluence",
+            "https://example.com/jira/spaces/X/pages/9/T",
+        ),
+        (
+            "https://example.com/confluence",
+            "http://example.com/confluence/spaces/X/pages/9/T",
+        ),
+        (
+            "https://example.com:8443/confluence",
+            "https://example.com/confluence/spaces/X/pages/9/T",
+        ),
+        ("https://example.com/confluence", "/jira/spaces/X/pages/9/T"),
+    ] {
+        let html = format!(
+            r#"<a data-linked-resource-type="page" data-linked-resource-id="9" href="{href}">x</a>"#
+        );
+        let result = storage_body_to_markdown_with_page_links(
+            &html,
+            PageLinkOptions {
+                style: PageLinkStyle::Wiki,
+                base_url,
+                source_path: Some("X/Source.md"),
+                targets: &targets,
+            },
+        );
+
+        assert_eq!(result, format!("[x]({href})"));
+    }
+}
+
+#[test]
+fn legacy_pageid_query_resolves_page_link() {
+    let targets = [PageLinkTarget {
+        page_id: "555",
+        title: "Legacy Page",
+        export_path: "OLD/Legacy Page.md",
+        title_is_ambiguous: false,
+    }];
+
+    let result = storage_body_to_markdown_with_page_links(
+        r#"<a href="https://example.com/pages/viewpage.action?pageId=555">x</a>"#,
+        PageLinkOptions {
+            style: PageLinkStyle::Wiki,
+            base_url: "https://example.com",
+            source_path: Some("OLD/Source.md"),
+            targets: &targets,
+        },
+    );
+
+    assert_eq!(result, "[[Legacy Page]]");
 }
 
 #[test]
@@ -857,6 +1072,7 @@ fn frontmatter_contains_confluence_web_url_when_available() {
             confluence_url_mode: ConfluenceUrlFrontmatterMode::Webui,
             include_page_metadata: true,
             conversion: MarkdownConversionOptions::default(),
+            page_links: PageLinkOptions::disabled(),
         },
     );
 
@@ -892,6 +1108,7 @@ fn frontmatter_contains_tinyui_or_both_urls_by_mode() {
             confluence_url_mode: ConfluenceUrlFrontmatterMode::Tinyui,
             include_page_metadata: true,
             conversion: MarkdownConversionOptions::default(),
+            page_links: PageLinkOptions::disabled(),
         },
     );
     assert!(tiny.contains("confluence_tinyui_url: https://example.com/x/AbCdEf"));
@@ -906,6 +1123,7 @@ fn frontmatter_contains_tinyui_or_both_urls_by_mode() {
             confluence_url_mode: ConfluenceUrlFrontmatterMode::Both,
             include_page_metadata: true,
             conversion: MarkdownConversionOptions::default(),
+            page_links: PageLinkOptions::disabled(),
         },
     );
     assert!(both.contains("confluence_webui_url"));
@@ -952,6 +1170,7 @@ fn frontmatter_omits_urls_for_none_empty_or_page_property_override() {
             confluence_url_mode: ConfluenceUrlFrontmatterMode::None,
             include_page_metadata: true,
             conversion: MarkdownConversionOptions::default(),
+            page_links: PageLinkOptions::disabled(),
         },
     );
     assert!(!none.contains("confluence_webui_url"));
@@ -970,6 +1189,7 @@ fn frontmatter_omits_urls_for_none_empty_or_page_property_override() {
             confluence_url_mode: ConfluenceUrlFrontmatterMode::Both,
             include_page_metadata: true,
             conversion: MarkdownConversionOptions::default(),
+            page_links: PageLinkOptions::disabled(),
         },
     );
     assert!(!empty.contains("confluence_webui_url"));
@@ -984,6 +1204,7 @@ fn frontmatter_omits_urls_for_none_empty_or_page_property_override() {
             confluence_url_mode: ConfluenceUrlFrontmatterMode::Both,
             include_page_metadata: true,
             conversion: MarkdownConversionOptions::default(),
+            page_links: PageLinkOptions::disabled(),
         },
     );
     assert!(overridden.contains("confluence_webui_url: manual-override"));
@@ -1024,6 +1245,7 @@ fn page_metadata_frontmatter_is_configurable_and_skips_empty_fields() {
             confluence_url_mode: ConfluenceUrlFrontmatterMode::None,
             include_page_metadata: false,
             conversion: MarkdownConversionOptions::default(),
+            page_links: PageLinkOptions::disabled(),
         },
     );
     assert!(!disabled.contains("confluence_page_id"));
@@ -1044,6 +1266,7 @@ fn page_metadata_frontmatter_is_configurable_and_skips_empty_fields() {
             confluence_url_mode: ConfluenceUrlFrontmatterMode::None,
             include_page_metadata: true,
             conversion: MarkdownConversionOptions::default(),
+            page_links: PageLinkOptions::disabled(),
         },
     );
     for expected in [
@@ -1076,6 +1299,7 @@ fn page_metadata_frontmatter_is_configurable_and_skips_empty_fields() {
             confluence_url_mode: ConfluenceUrlFrontmatterMode::None,
             include_page_metadata: true,
             conversion: MarkdownConversionOptions::default(),
+            page_links: PageLinkOptions::disabled(),
         },
     );
     assert!(!empty_values.contains("confluence_type"));
@@ -1127,6 +1351,7 @@ fn page_property_metadata_values_take_precedence_over_api_metadata() {
             confluence_url_mode: ConfluenceUrlFrontmatterMode::None,
             include_page_metadata: true,
             conversion: MarkdownConversionOptions::default(),
+            page_links: PageLinkOptions::disabled(),
         },
     );
 
@@ -1184,6 +1409,7 @@ fn confluence_frontmatter_values_with_yaml_sensitive_text_remain_valid_yaml() {
             confluence_url_mode: ConfluenceUrlFrontmatterMode::Webui,
             include_page_metadata: true,
             conversion: MarkdownConversionOptions::default(),
+            page_links: PageLinkOptions::disabled(),
         },
     );
 
@@ -1218,6 +1444,7 @@ fn confluence_frontmatter_values_with_yaml_sensitive_text_remain_valid_yaml() {
             confluence_url_mode: ConfluenceUrlFrontmatterMode::None,
             include_page_metadata: true,
             conversion: MarkdownConversionOptions::default(),
+            page_links: PageLinkOptions::disabled(),
         },
     );
     assert!(api_markdown.contains("confluence_created_by: 'Sam # Creator'"));
@@ -1271,6 +1498,7 @@ fn confluence_frontmatter_yaml_implicit_scalars_remain_strings() {
             confluence_url_mode: ConfluenceUrlFrontmatterMode::None,
             include_page_metadata: true,
             conversion: MarkdownConversionOptions::default(),
+            page_links: PageLinkOptions::disabled(),
         },
     );
 

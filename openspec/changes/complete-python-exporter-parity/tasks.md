@@ -37,7 +37,7 @@
 ## 5. Export State And Filesystem Parity
 
 - [ ] 5.1 Port and satisfy `tests/unit/utils/test_export.py` for encoding settings, file saving, filename sanitization, key sanitization, heading slugs, and character class escaping.
-- [ ] 5.2 Port and satisfy `tests/unit/utils/test_page_registry.py` for title ambiguity tracking and registry reset behavior.
+- [x] 5.2 Port and satisfy `tests/unit/utils/test_page_registry.py` for title ambiguity tracking and registry reset behavior.
 - [ ] 5.3 Port and satisfy `tests/unit/utils/test_lockfile.py` for lockfile initialization, page recording, export decisions, seen-page cleanup, deleted page id fetching, sorted lockfile saving, and attachment entry tracking.
 - [x] 5.4 Port and satisfy `tests/unit/test_template_placeholders.py` for placeholder escaping.
 - [x] 5.5 Port and satisfy `tests/unit/utils/test_type_converter.py` for string-to-boolean conversion.

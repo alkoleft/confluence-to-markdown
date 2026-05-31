@@ -7,6 +7,7 @@ use crate::confluence::Page;
 
 mod drawio;
 mod image_captions;
+mod page_links;
 mod page_properties;
 mod rich_formatting;
 mod tables;
@@ -16,6 +17,7 @@ pub use drawio::{
     parse_mermaid_json,
 };
 pub use image_captions::parse_image_captions;
+pub use page_links::{PageLinkOptions, PageLinkStyle, PageLinkTarget};
 pub use page_properties::{
     PagePropertiesConversion, PagePropertiesFormat, PagePropertiesReportFormat,
     PagePropertiesReportOptions, convert_page_properties,
@@ -64,6 +66,7 @@ pub struct PageMarkdownOptions<'a> {
     pub confluence_url_mode: ConfluenceUrlFrontmatterMode,
     pub include_page_metadata: bool,
     pub conversion: MarkdownConversionOptions,
+    pub page_links: PageLinkOptions<'a>,
 }
 
 impl PageMarkdownOptions<'_> {
@@ -80,6 +83,7 @@ impl PageMarkdownOptions<'_> {
             confluence_url_mode: ConfluenceUrlFrontmatterMode::None,
             include_page_metadata: true,
             conversion: MarkdownConversionOptions::default_enabled(),
+            page_links: PageLinkOptions::disabled(),
         }
     }
 }
@@ -168,6 +172,7 @@ pub fn page_to_markdown_with_options(page: &Page, options: PageMarkdownOptions<'
         &page.body_storage,
         IncludeMacroMode::Inline,
         options.conversion,
+        options.page_links,
     );
 
     let mut output = String::new();
@@ -387,6 +392,7 @@ pub fn storage_body_to_markdown_with_context(
         body_storage,
         include_macro_mode,
         MarkdownConversionOptions::default(),
+        PageLinkOptions::disabled(),
     )
 }
 
@@ -401,6 +407,22 @@ pub fn storage_body_to_markdown_with_options(
         "",
         IncludeMacroMode::Inline,
         options,
+        PageLinkOptions::disabled(),
+    )
+}
+
+#[must_use]
+pub fn storage_body_to_markdown_with_page_links(
+    html: &str,
+    page_links: PageLinkOptions<'_>,
+) -> String {
+    storage_body_to_markdown_with_context_and_options(
+        html,
+        "",
+        "",
+        IncludeMacroMode::Inline,
+        MarkdownConversionOptions::default(),
+        page_links,
     )
 }
 
@@ -411,6 +433,7 @@ pub fn storage_body_to_markdown_with_context_and_options(
     body_storage: &str,
     include_macro_mode: IncludeMacroMode,
     conversion_options: MarkdownConversionOptions,
+    page_links: PageLinkOptions<'_>,
 ) -> String {
     let options = MarkdownOptions::new()
         .include_links(true)
@@ -425,8 +448,10 @@ pub fn storage_body_to_markdown_with_context_and_options(
     let html = preprocess_confluence_include_macros(&html, editor2, include_macro_mode);
     let html = preprocess_confluence_plantuml(&html, editor2, body_storage);
     let html = preprocess_confluence_alerts(&html, editor2);
+    let page_links = page_links::preprocess(&html, page_links);
+    let html = page_links.html.as_str();
     let rich_formatting = rich_formatting::preprocess(
-        &html,
+        html,
         rich_formatting::Options {
             enable_highlights: conversion_options.rich_formatting.enable_highlights,
             enable_font_colors: conversion_options.rich_formatting.enable_font_colors,
@@ -447,6 +472,7 @@ pub fn storage_body_to_markdown_with_context_and_options(
     let markdown = html_to_markdown_with_options(&wrapped_html, &options);
     let markdown = tables::replace_placeholders(markdown.trim(), &table_replacements);
     let markdown = rich_formatting::replace_placeholders(&markdown, &rich_formatting);
+    let markdown = page_links::replace_placeholders(&markdown, &page_links);
     rich_formatting::escape_plain_square_brackets(&markdown)
 }
 

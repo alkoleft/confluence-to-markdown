@@ -1117,7 +1117,7 @@
           "name": "TestWikiLinkDisambiguation.test_unique_title_emits_short_wiki_link",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/conversion_confluence.rs"
           }
         },
@@ -1125,7 +1125,7 @@
           "name": "TestWikiLinkDisambiguation.test_colliding_title_emits_path_qualified_wiki_link",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/conversion_confluence.rs"
           }
         },
@@ -1133,7 +1133,7 @@
           "name": "TestWikiLinkDisambiguation.test_relative_link_unaffected",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/conversion_confluence.rs"
           }
         },
@@ -1141,7 +1141,7 @@
           "name": "TestAbsoluteUrlPageLinks.test_absolute_url_same_host_resolves_page",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/conversion_confluence.rs"
           }
         },
@@ -1149,7 +1149,7 @@
           "name": "TestAbsoluteUrlPageLinks.test_absolute_url_different_host_left_alone",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/conversion_confluence.rs"
           }
         },
@@ -1157,7 +1157,7 @@
           "name": "TestAbsoluteUrlPageLinks.test_legacy_pageid_query_resolves_page",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/conversion_confluence.rs"
           }
         }
@@ -2989,7 +2989,7 @@
           "name": "test_unique_title_not_ambiguous",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_page_registry.rs"
           }
         },
@@ -2997,7 +2997,7 @@
           "name": "test_two_pages_same_title_ambiguous",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_page_registry.rs"
           }
         },
@@ -3005,7 +3005,7 @@
           "name": "test_unknown_title_not_ambiguous",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_page_registry.rs"
           }
         },
@@ -3013,7 +3013,7 @@
           "name": "test_re_register_same_id_does_not_inflate_count",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_page_registry.rs"
           }
         },
@@ -3021,7 +3021,7 @@
           "name": "test_renaming_page_updates_counts",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_page_registry.rs"
           }
         },
@@ -3029,7 +3029,7 @@
           "name": "test_reset_clears_state",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_page_registry.rs"
           }
         },
@@ -3037,7 +3037,7 @@
           "name": "test_blank_inputs_ignored",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_page_registry.rs"
           }
         }

@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use crate::config::AppConfig;
 use crate::confluence::{ConfluenceClient, Page};
 use crate::markdown::{
-    ConfluenceUrlFrontmatterMode, MarkdownConversionOptions, PageMarkdownOptions,
+    ConfluenceUrlFrontmatterMode, MarkdownConversionOptions, PageLinkOptions, PageMarkdownOptions,
     PagePropertiesFormat, PagePropertiesReportFormat, PagePropertiesReportOptions,
     page_to_markdown_with_options,
 };
@@ -113,6 +113,7 @@ fn export_page(config: &AppConfig, page: &Page) -> Result<()> {
             confluence_url_mode,
             include_page_metadata: config.export.page_metadata_in_frontmatter,
             conversion: MarkdownConversionOptions::default(),
+            page_links: PageLinkOptions::disabled(),
         },
     );
     let path = config.export.output_path.join(relative_path);
