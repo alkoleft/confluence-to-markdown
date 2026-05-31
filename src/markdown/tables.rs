@@ -1,7 +1,20 @@
 use dom_query::Document;
 use quick_html2md::{MarkdownOptions, html_to_markdown_with_options};
 
-pub fn preprocess(html: &str, replacements: &mut Vec<String>) -> String {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Options {
+    pub enable_cell_highlights: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            enable_cell_highlights: true,
+        }
+    }
+}
+
+pub fn preprocess(html: &str, replacements: &mut Vec<String>, options: Options) -> String {
     let document = Document::fragment(html);
     let tables = document.select("table").nodes().to_vec();
     for table in tables {
@@ -10,7 +23,7 @@ pub fn preprocess(html: &str, replacements: &mut Vec<String>) -> String {
         }
 
         let placeholder = format!("CTM_TABLE_PLACEHOLDER_{}", replacements.len());
-        replacements.push(table_to_markdown(&table));
+        replacements.push(table_to_markdown(&table, options));
         table.replace_with_html(format!("<p>{placeholder}</p>"));
     }
     document.inner_html().to_string()
@@ -32,7 +45,7 @@ fn is_inside_table(node: &dom_query::Node<'_>) -> bool {
         .any(|ancestor| ancestor.is("table"))
 }
 
-fn table_to_markdown(table: &dom_query::Node<'_>) -> String {
+fn table_to_markdown(table: &dom_query::Node<'_>, options: Options) -> String {
     let rows = table_rows(table);
     if rows.is_empty() {
         return String::new();
@@ -49,7 +62,10 @@ fn table_to_markdown(table: &dom_query::Node<'_>) -> String {
     let mut rendered_rows = rows
         .iter()
         .map(|row| {
-            let mut cells = row.iter().map(table_cell_markdown).collect::<Vec<_>>();
+            let mut cells = row
+                .iter()
+                .map(|cell| table_cell_markdown(cell, options))
+                .collect::<Vec<_>>();
             cells.resize(column_count, String::new());
             cells
         })
@@ -95,11 +111,16 @@ fn table_row_cells<'a>(row: &dom_query::Node<'a>) -> Vec<dom_query::Node<'a>> {
         .collect()
 }
 
-fn table_cell_markdown(cell: &dom_query::Node<'_>) -> String {
-    let highlight = cell.attr("data-highlight-colour").and_then(|color| {
-        let normalized = color.to_ascii_lowercase();
-        is_user_highlight_color(&normalized).then_some(normalized)
-    });
+fn table_cell_markdown(cell: &dom_query::Node<'_>, options: Options) -> String {
+    let highlight = options
+        .enable_cell_highlights
+        .then(|| {
+            cell.attr("data-highlight-colour").and_then(|color| {
+                let normalized = color.to_ascii_lowercase();
+                is_user_highlight_color(&normalized).then_some(normalized)
+            })
+        })
+        .flatten();
 
     if cell.descendants().iter().any(|node| node.is("table")) {
         let content = normalize_table_cell_text(&cell.inner_html());

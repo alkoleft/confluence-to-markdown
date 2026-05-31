@@ -565,7 +565,7 @@
           "name": "TestSpanHighlightConversion.test_highlight_disabled_returns_plain_text",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/conversion_confluence.rs"
           }
         },
@@ -629,7 +629,7 @@
           "name": "TestCellHighlightConversion.test_setting_disabled_returns_plain_text",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/conversion_confluence.rs"
           }
         },
@@ -669,7 +669,7 @@
           "name": "TestSpanFontColorConversion.test_font_color_disabled_returns_plain_text",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/conversion_confluence.rs"
           }
         },
@@ -725,7 +725,7 @@
           "name": "TestStatusBadgeConversion.test_badge_disabled_returns_plain_text",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/conversion_confluence.rs"
           }
         },

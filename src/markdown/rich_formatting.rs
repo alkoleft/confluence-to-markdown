@@ -7,8 +7,25 @@ pub struct Preprocessed {
     replacements: Vec<String>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Options {
+    pub enable_highlights: bool,
+    pub enable_font_colors: bool,
+    pub enable_status_badges: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            enable_highlights: true,
+            enable_font_colors: true,
+            enable_status_badges: true,
+        }
+    }
+}
+
 #[must_use]
-pub fn preprocess(html: &str) -> Preprocessed {
+pub fn preprocess(html: &str, options: Options) -> Preprocessed {
     let document = Document::fragment(html);
     let color_ids = color_id_map(&document);
     let mut replacements = Vec::new();
@@ -31,7 +48,7 @@ pub fn preprocess(html: &str) -> Preprocessed {
     }
 
     for node in document.select("span").nodes().to_vec() {
-        if is_status_badge(&node) {
+        if options.enable_status_badges && is_status_badge(&node) {
             let color = status_badge_color(&node).unwrap_or("#dfe1e6");
             replace_with_html_placeholder(
                 &node,
@@ -42,7 +59,9 @@ pub fn preprocess(html: &str) -> Preprocessed {
         }
 
         if let Some(style) = node.attr("style") {
-            if let Some(color) = rgb_style_color(&style, "background-color") {
+            if options.enable_highlights
+                && let Some(color) = rgb_style_color(&style, "background-color")
+            {
                 replace_with_html_placeholder(
                     &node,
                     &mut replacements,
@@ -50,7 +69,9 @@ pub fn preprocess(html: &str) -> Preprocessed {
                 );
                 continue;
             }
-            if let Some(color) = rgb_style_color(&style, "color") {
+            if options.enable_font_colors
+                && let Some(color) = rgb_style_color(&style, "color")
+            {
                 replace_with_html_placeholder(
                     &node,
                     &mut replacements,
@@ -60,7 +81,8 @@ pub fn preprocess(html: &str) -> Preprocessed {
             }
         }
 
-        if let Some(color_id) = node.attr("data-colorid")
+        if options.enable_font_colors
+            && let Some(color_id) = node.attr("data-colorid")
             && let Some(color) = color_ids.get(color_id.as_ref())
         {
             replace_with_html_placeholder(
@@ -268,9 +290,7 @@ fn status_badge_color(node: &dom_query::Node<'_>) -> Option<&'static str> {
 }
 
 fn rgb_style_color(style: &str, property: &str) -> Option<String> {
-    let needle = format!("{property}:");
-    let start = style.find(&needle)? + needle.len();
-    let value = style[start..].split(';').next().unwrap_or_default().trim();
+    let value = style_property_value(style, property)?;
     let rgb = value.strip_prefix("rgb(")?.strip_suffix(')')?;
     let channels = rgb
         .split(',')
@@ -281,15 +301,20 @@ fn rgb_style_color(style: &str, property: &str) -> Option<String> {
         .then(|| format!("#{:02x}{:02x}{:02x}", channels[0], channels[1], channels[2]))
 }
 
+fn style_property_value<'a>(style: &'a str, property: &str) -> Option<&'a str> {
+    for declaration in style.split(';') {
+        let Some((name, value)) = declaration.split_once(':') else {
+            continue;
+        };
+        if name.trim().eq_ignore_ascii_case(property) {
+            return Some(value.trim());
+        }
+    }
+    None
+}
+
 fn css_hex_color(style: &str, property: &str) -> Option<String> {
-    let needle = format!("{property}:");
-    let start = style.find(&needle)? + needle.len();
-    let value = style[start..]
-        .split([';', '}'])
-        .next()
-        .unwrap_or_default()
-        .trim()
-        .to_ascii_lowercase();
+    let value = style_property_value(style, property)?.to_ascii_lowercase();
     is_hex_color(&value).then_some(value)
 }
 

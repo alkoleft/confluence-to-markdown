@@ -5,7 +5,10 @@ use anyhow::{Context, Result};
 
 use crate::config::AppConfig;
 use crate::confluence::{ConfluenceClient, Page};
-use crate::markdown::{PageMarkdownOptions, PagePropertiesFormat, page_to_markdown_with_options};
+use crate::markdown::{
+    MarkdownConversionOptions, PageMarkdownOptions, PagePropertiesFormat,
+    page_to_markdown_with_options,
+};
 
 #[derive(Debug)]
 pub enum ExportScope {
@@ -83,6 +86,7 @@ fn export_page(config: &AppConfig, page: &Page) -> Result<()> {
         PageMarkdownOptions {
             include_document_title: config.export.include_document_title,
             page_properties_format,
+            conversion: MarkdownConversionOptions::default(),
         },
     );
     let path = render_page_path(&config.export.output_path, &config.export.page_path, page);

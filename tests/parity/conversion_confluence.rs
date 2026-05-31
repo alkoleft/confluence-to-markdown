@@ -1,7 +1,9 @@
 use confluence_to_markdown::confluence::{ConfluenceRef, Page};
 use confluence_to_markdown::markdown::{
-    PageMarkdownOptions, PagePropertiesFormat, convert_page_properties, page_to_markdown,
+    MarkdownConversionOptions, PageMarkdownOptions, PagePropertiesFormat, RichFormattingOptions,
+    TableConversionOptions, convert_page_properties, page_to_markdown,
     page_to_markdown_with_options, parse_image_captions, storage_body_to_markdown,
+    storage_body_to_markdown_with_options,
 };
 
 #[test]
@@ -66,6 +68,11 @@ fn rich_confluence_spans_preserve_highlights_font_colors_and_status_badges() {
     );
     assert_eq!(colorid, r#"<font style="color: #ff5630;">colored</font>"#);
 
+    let colorid_background = storage_body_to_markdown(
+        r#"<style>[data-colorid=abc123]{background-color:#ff5630}</style><p><span data-colorid="abc123">plain</span></p>"#,
+    );
+    assert_eq!(colorid_background, "plain");
+
     let unknown_colorid =
         storage_body_to_markdown(r#"<p><span data-colorid="unknown999">text</span></p>"#);
     assert!(!unknown_colorid.contains("<font"), "{unknown_colorid}");
@@ -96,6 +103,57 @@ fn status_badge_colors_follow_confluence_lozenge_classes() {
         let expected = format!(r#"<mark style="background: {color};">{label}</mark>"#);
         assert!(result.contains(&expected), "{result}");
     }
+}
+
+#[test]
+fn disabled_rich_formatting_options_return_plain_text() {
+    let highlight = storage_body_to_markdown_with_options(
+        r#"<p><span style="background-color: rgb(248,230,160);">hello</span></p>"#,
+        MarkdownConversionOptions {
+            rich_formatting: RichFormattingOptions {
+                enable_highlights: false,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    assert_eq!(highlight, "hello");
+
+    let font = storage_body_to_markdown_with_options(
+        r#"<style>[data-colorid=abc123]{color:#ff5630}</style><p><span data-colorid="abc123">colored</span></p>"#,
+        MarkdownConversionOptions {
+            rich_formatting: RichFormattingOptions {
+                enable_font_colors: false,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    assert_eq!(font, "colored");
+
+    let badge = storage_body_to_markdown_with_options(
+        r#"<p><span class="status-macro aui-lozenge aui-lozenge-error" data-macro-name="status">BLOCKED</span></p>"#,
+        MarkdownConversionOptions {
+            rich_formatting: RichFormattingOptions {
+                enable_status_badges: false,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    assert_eq!(badge, "BLOCKED");
+
+    let table_cell = storage_body_to_markdown_with_options(
+        r##"<table><tbody><tr><td data-highlight-colour="#fff0b3"><p>2</p></td></tr></tbody></table>"##,
+        MarkdownConversionOptions {
+            rich_formatting: RichFormattingOptions {
+                enable_highlights: false,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    assert_eq!(table_cell, "|  |\n| --- |\n| 2 |");
 }
 
 #[test]
@@ -137,6 +195,44 @@ fn table_cell_highlight_attributes_wrap_cell_content() {
         empty.contains(r#"<mark style="background: #ff8f73;">&nbsp;</mark>"#),
         "{empty}"
     );
+}
+
+#[test]
+fn disabled_table_cell_highlights_return_plain_text_cells() {
+    let options = MarkdownConversionOptions {
+        tables: TableConversionOptions {
+            enable_cell_highlights: false,
+        },
+        ..Default::default()
+    };
+
+    let table_cell = storage_body_to_markdown_with_options(
+        r##"<table><tbody><tr><td data-highlight-colour="#fff0b3"><p>2</p></td></tr></tbody></table>"##,
+        options,
+    );
+    assert_eq!(table_cell, "|  |\n| --- |\n| 2 |");
+
+    let span = storage_body_to_markdown_with_options(
+        r#"<p><span style="background-color: rgb(248,230,160);">hello</span></p>"#,
+        options,
+    );
+    assert_eq!(span, r#"<mark style="background: #f8e6a0;">hello</mark>"#);
+}
+
+#[test]
+fn disabled_text_highlights_return_plain_text_cells() {
+    let result = storage_body_to_markdown_with_options(
+        r##"<table><tbody><tr><td data-highlight-colour="#fff0b3"><p>2</p></td></tr></tbody></table>"##,
+        MarkdownConversionOptions {
+            rich_formatting: RichFormattingOptions {
+                enable_highlights: false,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+
+    assert_eq!(result, "|  |\n| --- |\n| 2 |");
 }
 
 #[test]
@@ -269,6 +365,7 @@ fn page_markdown_applies_page_properties_format_to_real_output() {
         PageMarkdownOptions {
             include_document_title: false,
             page_properties_format: PagePropertiesFormat::Frontmatter,
+            conversion: MarkdownConversionOptions::default(),
         },
     );
 

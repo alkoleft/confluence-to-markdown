@@ -30,6 +30,7 @@ pub enum IncludeMacroMode {
 pub struct PageMarkdownOptions {
     pub include_document_title: bool,
     pub page_properties_format: PagePropertiesFormat,
+    pub conversion: MarkdownConversionOptions,
 }
 
 impl PageMarkdownOptions {
@@ -38,7 +39,74 @@ impl PageMarkdownOptions {
         Self {
             include_document_title,
             page_properties_format: PagePropertiesFormat::Table,
+            conversion: MarkdownConversionOptions::default_enabled(),
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MarkdownConversionOptions {
+    pub rich_formatting: RichFormattingOptions,
+    pub tables: TableConversionOptions,
+}
+
+impl MarkdownConversionOptions {
+    #[must_use]
+    pub const fn default_enabled() -> Self {
+        Self {
+            rich_formatting: RichFormattingOptions::default_enabled(),
+            tables: TableConversionOptions::default_enabled(),
+        }
+    }
+}
+
+impl Default for MarkdownConversionOptions {
+    fn default() -> Self {
+        Self::default_enabled()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RichFormattingOptions {
+    pub enable_highlights: bool,
+    pub enable_font_colors: bool,
+    pub enable_status_badges: bool,
+}
+
+impl RichFormattingOptions {
+    #[must_use]
+    pub const fn default_enabled() -> Self {
+        Self {
+            enable_highlights: true,
+            enable_font_colors: true,
+            enable_status_badges: true,
+        }
+    }
+}
+
+impl Default for RichFormattingOptions {
+    fn default() -> Self {
+        Self::default_enabled()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TableConversionOptions {
+    pub enable_cell_highlights: bool,
+}
+
+impl TableConversionOptions {
+    #[must_use]
+    pub const fn default_enabled() -> Self {
+        Self {
+            enable_cell_highlights: true,
+        }
+    }
+}
+
+impl Default for TableConversionOptions {
+    fn default() -> Self {
+        Self::default_enabled()
     }
 }
 
@@ -51,11 +119,12 @@ pub fn page_to_markdown(page: &Page, include_document_title: bool) -> String {
 pub fn page_to_markdown_with_options(page: &Page, options: PageMarkdownOptions) -> String {
     let page_properties =
         page_properties::preprocess_page_properties(&page.html, options.page_properties_format);
-    let body = storage_body_to_markdown_with_context(
+    let body = storage_body_to_markdown_with_context_and_options(
         &page_properties.html,
         &page.editor2,
         &page.body_storage,
         IncludeMacroMode::Inline,
+        options.conversion,
     );
 
     let mut output = String::new();
@@ -113,6 +182,37 @@ pub fn storage_body_to_markdown_with_context(
     body_storage: &str,
     include_macro_mode: IncludeMacroMode,
 ) -> String {
+    storage_body_to_markdown_with_context_and_options(
+        html,
+        editor2,
+        body_storage,
+        include_macro_mode,
+        MarkdownConversionOptions::default(),
+    )
+}
+
+#[must_use]
+pub fn storage_body_to_markdown_with_options(
+    html: &str,
+    options: MarkdownConversionOptions,
+) -> String {
+    storage_body_to_markdown_with_context_and_options(
+        html,
+        "",
+        "",
+        IncludeMacroMode::Inline,
+        options,
+    )
+}
+
+#[must_use]
+pub fn storage_body_to_markdown_with_context_and_options(
+    html: &str,
+    editor2: &str,
+    body_storage: &str,
+    include_macro_mode: IncludeMacroMode,
+    conversion_options: MarkdownConversionOptions,
+) -> String {
     let options = MarkdownOptions::new()
         .include_links(true)
         .include_images(true)
@@ -126,10 +226,24 @@ pub fn storage_body_to_markdown_with_context(
     let html = preprocess_confluence_include_macros(&html, editor2, include_macro_mode);
     let html = preprocess_confluence_plantuml(&html, editor2, body_storage);
     let html = preprocess_confluence_alerts(&html, editor2);
-    let rich_formatting = rich_formatting::preprocess(&html);
+    let rich_formatting = rich_formatting::preprocess(
+        &html,
+        rich_formatting::Options {
+            enable_highlights: conversion_options.rich_formatting.enable_highlights,
+            enable_font_colors: conversion_options.rich_formatting.enable_font_colors,
+            enable_status_badges: conversion_options.rich_formatting.enable_status_badges,
+        },
+    );
     let html = rich_formatting.html.as_str();
     let mut table_replacements = Vec::new();
-    let html = tables::preprocess(html, &mut table_replacements);
+    let html = tables::preprocess(
+        html,
+        &mut table_replacements,
+        tables::Options {
+            enable_cell_highlights: conversion_options.rich_formatting.enable_highlights
+                && conversion_options.tables.enable_cell_highlights,
+        },
+    );
     let wrapped_html = format!("<div>{html}</div>");
     let markdown = html_to_markdown_with_options(&wrapped_html, &options);
     let markdown = tables::replace_placeholders(markdown.trim(), &table_replacements);
