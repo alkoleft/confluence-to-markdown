@@ -15,6 +15,10 @@ mod cli_config;
 mod conversion;
 #[path = "parity/conversion_alerts.rs"]
 mod conversion_alerts;
+#[path = "parity/conversion_confluence.rs"]
+mod conversion_confluence;
+#[path = "parity/conversion_drawio.rs"]
+mod conversion_drawio;
 #[path = "parity/conversion_emoticons.rs"]
 mod conversion_emoticons;
 #[path = "parity/conversion_include_macros.rs"]
@@ -23,6 +27,8 @@ mod conversion_include_macros;
 mod conversion_nbsp;
 #[path = "parity/conversion_plantuml.rs"]
 mod conversion_plantuml;
+#[path = "parity/conversion_tables.rs"]
+mod conversion_tables;
 #[path = "parity/export_orchestration.rs"]
 mod export_orchestration;
 #[path = "parity/export_state.rs"]

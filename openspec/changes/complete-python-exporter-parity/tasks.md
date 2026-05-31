@@ -29,8 +29,8 @@
 - [x] 4.3 Port and satisfy `tests/unit/test_include_macro_conversion.py` for include and excerpt-include macro modes and fallbacks.
 - [x] 4.4 Port and satisfy `tests/unit/test_nbsp_fix.py` for non-breaking-space preservation.
 - [x] 4.5 Port and satisfy `tests/unit/test_plantuml_code_block_detection.py` and `tests/unit/test_plantuml_conversion.py` for PlantUML detection and rendering.
-- [ ] 4.6 Port and satisfy `tests/unit/utils/test_drawio_converter.py` for draw.io loading, Mermaid extraction, JSON parsing, and Markdown formatting.
-- [ ] 4.7 Port and satisfy `tests/unit/utils/test_table_converter.py` for table conversion.
+- [x] 4.6 Port and satisfy `tests/unit/utils/test_drawio_converter.py` for draw.io loading, Mermaid extraction, JSON parsing, and Markdown formatting.
+- [x] 4.7 Port and satisfy `tests/unit/utils/test_table_converter.py` for table conversion.
 - [ ] 4.8 Port and satisfy the conversion-focused cases in `tests/unit/test_confluence.py`: square bracket escaping, anchor links, attachment links, markdown export, error images, image captions, highlights, font colors, status badges, page properties, front matter, inline comments, comments sidecar body, page properties reports, attachment template variables, wiki link disambiguation, and absolute URL page links.
 - [ ] 4.9 Block and report any conversion expectation that requires an unsupported or unsafe transformation instead of weakening the test.
 

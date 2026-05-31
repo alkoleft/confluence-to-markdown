@@ -5,6 +5,17 @@ use quick_html2md::{MarkdownOptions, html_to_markdown_with_options};
 
 use crate::confluence::Page;
 
+mod drawio;
+mod image_captions;
+mod rich_formatting;
+mod tables;
+
+pub use drawio::{
+    extract_mermaid_data, format_mermaid_markdown, load_and_parse_drawio, load_drawio_file,
+    parse_mermaid_json,
+};
+pub use image_captions::parse_image_captions;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum IncludeMacroMode {
     Inline,
@@ -85,10 +96,15 @@ pub fn storage_body_to_markdown_with_context(
     let html = preprocess_confluence_include_macros(&html, editor2, include_macro_mode);
     let html = preprocess_confluence_plantuml(&html, editor2, body_storage);
     let html = preprocess_confluence_alerts(&html, editor2);
+    let rich_formatting = rich_formatting::preprocess(&html);
+    let html = rich_formatting.html.as_str();
+    let mut table_replacements = Vec::new();
+    let html = tables::preprocess(html, &mut table_replacements);
     let wrapped_html = format!("<div>{html}</div>");
-    html_to_markdown_with_options(&wrapped_html, &options)
-        .trim()
-        .to_string()
+    let markdown = html_to_markdown_with_options(&wrapped_html, &options);
+    let markdown = tables::replace_placeholders(markdown.trim(), &table_replacements);
+    let markdown = rich_formatting::replace_placeholders(&markdown, &rich_formatting);
+    rich_formatting::escape_plain_square_brackets(&markdown)
 }
 
 #[must_use]
