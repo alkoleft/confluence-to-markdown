@@ -84,9 +84,38 @@ pub fn preprocess(html: &str, options: PageLinkOptions<'_>) -> Preprocessed {
 pub fn replace_placeholders(markdown: &str, preprocessed: &Preprocessed) -> String {
     let mut output = markdown.to_string();
     for (index, replacement) in preprocessed.replacements.iter().enumerate() {
-        output = output.replace(&format!("CTM_PAGE_LINK_PLACEHOLDER_{index}"), replacement);
+        let placeholder = format!("CTM_PAGE_LINK_PLACEHOLDER_{index}");
+        output = replace_placeholder(&output, &placeholder, replacement);
     }
     output
+}
+
+fn replace_placeholder(markdown: &str, placeholder: &str, replacement: &str) -> String {
+    let mut output = String::with_capacity(markdown.len());
+    let mut offset = 0;
+    while let Some(relative_start) = markdown[offset..].find(placeholder) {
+        let start = offset + relative_start;
+        output.push_str(&markdown[offset..start]);
+        if placeholder_is_inside_table_row(markdown, start) {
+            output.push_str(&replacement.replace('|', r"\|"));
+        } else {
+            output.push_str(replacement);
+        }
+        offset = start + placeholder.len();
+    }
+    output.push_str(&markdown[offset..]);
+    output
+}
+
+fn placeholder_is_inside_table_row(markdown: &str, placeholder_start: usize) -> bool {
+    let line_start = markdown[..placeholder_start]
+        .rfind('\n')
+        .map_or(0, |index| index + 1);
+    let line_end = markdown[placeholder_start..]
+        .find('\n')
+        .map_or(markdown.len(), |index| placeholder_start + index);
+    let line = markdown[line_start..line_end].trim();
+    line.starts_with('|') && line.ends_with('|')
 }
 
 fn external_autolink(node: &dom_query::Node<'_>, base_url: &str) -> Option<String> {

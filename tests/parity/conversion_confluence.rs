@@ -882,6 +882,31 @@ fn colliding_page_title_emits_path_qualified_wiki_link() {
 }
 
 #[test]
+fn ambiguous_wiki_page_link_escapes_alias_separator_inside_table_cell() {
+    let targets = [PageLinkTarget {
+        page_id: "201",
+        title: "Shared Title",
+        export_path: "ALPHA/Shared Title.md",
+        title_is_ambiguous: true,
+    }];
+
+    let result = storage_body_to_markdown_with_page_links(
+        r#"<table><tr><th>Link</th></tr><tr><td><a data-linked-resource-type="page" data-linked-resource-id="201">x</a></td></tr></table>"#,
+        PageLinkOptions {
+            style: PageLinkStyle::Wiki,
+            base_url: "https://example.com",
+            source_path: Some("BETA/Source.md"),
+            targets: &targets,
+        },
+    );
+
+    assert_eq!(
+        result,
+        "| Link |\n| --- |\n| [[ALPHA/Shared Title\\|Shared Title]] |"
+    );
+}
+
+#[test]
 fn relative_page_link_uses_target_href_without_wiki_disambiguation() {
     let targets = [PageLinkTarget {
         page_id: "201",
