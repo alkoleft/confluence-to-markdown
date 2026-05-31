@@ -2538,7 +2538,7 @@
           "name": "TestLockfileManagerInit.test_init_creates_empty_lock_when_no_lockfile",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_lockfile.rs"
           }
         },
@@ -2546,7 +2546,7 @@
           "name": "TestLockfileManagerInit.test_init_loads_existing_lockfile",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_lockfile.rs"
           }
         },
@@ -2554,7 +2554,7 @@
           "name": "TestLockfileManagerInit.test_init_snapshots_all_entries",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_lockfile.rs"
           }
         },
@@ -2562,7 +2562,7 @@
           "name": "TestLockfileManagerInit.test_init_discards_v1_lockfile",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_lockfile.rs"
           }
         },
@@ -2570,7 +2570,7 @@
           "name": "TestLockfileManagerRecordPage.test_record_page_creates_lockfile",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_lockfile.rs"
           }
         },
@@ -2578,7 +2578,7 @@
           "name": "TestLockfileManagerRecordPage.test_record_page_does_nothing_when_not_initialized",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_lockfile.rs"
           }
         },
@@ -2586,7 +2586,7 @@
           "name": "TestLockfileManagerRecordPage.test_record_page_updates_existing_entry",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_lockfile.rs"
           }
         },
@@ -2594,7 +2594,7 @@
           "name": "TestLockfileManagerRecordPage.test_record_page_adds_to_seen_page_ids",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_lockfile.rs"
           }
         },
@@ -2602,7 +2602,7 @@
           "name": "TestLockfileManagerRecordPage.test_record_page_across_multiple_orgs_and_spaces",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_lockfile.rs"
           }
         },
@@ -2610,7 +2610,7 @@
           "name": "TestLockfileManagerShouldExport.test_page_not_in_lockfile_should_export",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_lockfile.rs"
           }
         },
@@ -2618,7 +2618,7 @@
           "name": "TestLockfileManagerShouldExport.test_page_in_lockfile_same_version_same_path_should_not_export",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_lockfile.rs"
           }
         },
@@ -2626,7 +2626,7 @@
           "name": "TestLockfileManagerShouldExport.test_page_in_lockfile_different_version_should_export",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_lockfile.rs"
           }
         },
@@ -2634,7 +2634,7 @@
           "name": "TestLockfileManagerShouldExport.test_page_in_lockfile_different_export_path_should_export",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_lockfile.rs"
           }
         },
@@ -2642,7 +2642,7 @@
           "name": "TestLockfileManagerShouldExport.test_lock_is_none_should_export",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_lockfile.rs"
           }
         },
@@ -2650,7 +2650,7 @@
           "name": "TestLockfileManagerShouldExport.test_missing_output_file_should_export",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_lockfile.rs"
           }
         },
@@ -2658,7 +2658,7 @@
           "name": "TestLockfileManagerShouldExport.test_existing_output_file_unchanged_should_not_export",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_lockfile.rs"
           }
         },
@@ -2666,7 +2666,7 @@
           "name": "TestLockfileManagerMarkSeen.test_mark_seen_adds_page_ids",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_lockfile.rs"
           }
         },
@@ -2674,7 +2674,7 @@
           "name": "TestLockfileManagerMarkSeen.test_mark_seen_accumulates",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_lockfile.rs"
           }
         },
@@ -2682,7 +2682,7 @@
           "name": "TestLockfileManagerCleanup.test_cleanup_noop_when_not_initialized",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_lockfile.rs"
           }
         },
@@ -2690,7 +2690,7 @@
           "name": "TestLockfileManagerCleanup.test_cleanup_deletes_file_for_removed_page",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_lockfile.rs"
           }
         },
@@ -2698,7 +2698,7 @@
           "name": "TestLockfileManagerCleanup.test_cleanup_removes_entry_from_lockfile",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_lockfile.rs"
           }
         },
@@ -2706,7 +2706,7 @@
           "name": "TestLockfileManagerCleanup.test_cleanup_deletes_old_file_for_moved_page",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_lockfile.rs"
           }
         },
@@ -2714,7 +2714,7 @@
           "name": "TestLockfileManagerCleanup.test_cleanup_keeps_page_existing_on_confluence",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_lockfile.rs"
           }
         },
@@ -2722,7 +2722,7 @@
           "name": "TestLockfileManagerCleanup.test_cleanup_keeps_unchanged_seen_pages",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_lockfile.rs"
           }
         },
@@ -2730,7 +2730,7 @@
           "name": "TestLockfileManagerCleanup.test_cleanup_handles_already_deleted_file",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_lockfile.rs"
           }
         },
@@ -2738,7 +2738,7 @@
           "name": "TestLockfileManagerCleanup.test_cleanup_api_failure_keeps_pages",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_lockfile.rs"
           }
         },
@@ -2746,7 +2746,7 @@
           "name": "TestFetchDeletedPageIds.test_empty_input_returns_empty",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_lockfile.rs"
           }
         },
@@ -2754,7 +2754,7 @@
           "name": "TestFetchDeletedPageIds.test_returns_deleted_ids",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_lockfile.rs"
           }
         },
@@ -2762,7 +2762,7 @@
           "name": "TestFetchDeletedPageIds.test_api_error_returns_no_deleted_ids",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_lockfile.rs"
           }
         },
@@ -2770,7 +2770,7 @@
           "name": "TestFetchDeletedPageIds.test_batches_large_sets",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_lockfile.rs"
           }
         },
@@ -2778,7 +2778,7 @@
           "name": "TestConfluenceLockSave.test_save_is_atomic_on_success",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_lockfile.rs"
           }
         },
@@ -2794,7 +2794,7 @@
           "name": "TestConfluenceLockSave.test_save_cleans_up_tmp_on_error",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_lockfile.rs"
           }
         },
@@ -2810,7 +2810,7 @@
           "name": "TestConfluenceLockSave.test_save_with_delete_ids",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_lockfile.rs"
           }
         },
@@ -2818,7 +2818,7 @@
           "name": "TestConfluenceLockSaveSortsKeys.test_save_sorts_page_keys",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_lockfile.rs"
           }
         },
@@ -2826,7 +2826,7 @@
           "name": "TestConfluenceLockSaveSortsKeys.test_save_preserves_model_field_order",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_lockfile.rs"
           }
         },
@@ -2834,7 +2834,7 @@
           "name": "TestConfluenceLockSaveSortsKeys.test_save_sorts_spaces_and_orgs",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_lockfile.rs"
           }
         },
@@ -2842,7 +2842,7 @@
           "name": "TestAttachmentEntryTracking.test_page_entry_stores_attachments",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_lockfile.rs"
           }
         },
@@ -2850,7 +2850,7 @@
           "name": "TestAttachmentEntryTracking.test_page_entry_attachments_default_empty",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_lockfile.rs"
           }
         },
@@ -2858,7 +2858,7 @@
           "name": "TestAttachmentEntryTracking.test_lock_file_roundtrip_with_attachments",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_lockfile.rs"
           }
         },
@@ -2866,7 +2866,7 @@
           "name": "TestAttachmentEntryTracking.test_lock_file_missing_attachments_field_loads_as_empty",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_lockfile.rs"
           }
         },
@@ -2874,7 +2874,7 @@
           "name": "TestAttachmentEntryTracking.test_record_page_stores_attachment_entries",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_lockfile.rs"
           }
         },
@@ -2882,7 +2882,7 @@
           "name": "TestAttachmentEntryTracking.test_get_page_attachment_entries_returns_entries",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_lockfile.rs"
           }
         },
@@ -2890,7 +2890,7 @@
           "name": "TestAttachmentEntryTracking.test_get_page_attachment_entries_returns_empty_for_unknown_page",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_lockfile.rs"
           }
         },
@@ -2898,7 +2898,7 @@
           "name": "TestAttachmentEntryTracking.test_get_page_attachment_entries_returns_empty_when_not_initialized",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/export_state_lockfile.rs"
           }
         }
