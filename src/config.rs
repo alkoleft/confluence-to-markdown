@@ -121,6 +121,8 @@ pub struct ExportConfig {
     pub page_metadata_in_frontmatter: bool,
     #[serde(default = "default_page_properties_format")]
     pub page_properties_format: String,
+    #[serde(default = "default_page_properties_report_format")]
+    pub page_properties_report_format: String,
     #[serde(default = "default_filename_length")]
     pub filename_length: u64,
     #[serde(default = "default_link_href")]
@@ -153,6 +155,7 @@ impl Default for ExportConfig {
             confluence_url_in_frontmatter: default_confluence_url_in_frontmatter(),
             page_metadata_in_frontmatter: false,
             page_properties_format: default_page_properties_format(),
+            page_properties_report_format: default_page_properties_report_format(),
             filename_length: default_filename_length(),
             page_href: default_link_href(),
             attachment_href: default_link_href(),
@@ -190,6 +193,7 @@ struct RawExportConfig {
     confluence_url_in_frontmatter: Option<String>,
     page_metadata_in_frontmatter: Option<bool>,
     page_properties_format: Option<String>,
+    page_properties_report_format: Option<String>,
     page_properties_as_front_matter: Option<bool>,
     filename_length: Option<u64>,
     page_href: Option<String>,
@@ -244,6 +248,15 @@ impl RawExportConfig {
                 .unwrap_or_else(default_confluence_url_in_frontmatter),
             page_metadata_in_frontmatter: self.page_metadata_in_frontmatter.unwrap_or(false),
             page_properties_format,
+            page_properties_report_format: self
+                .page_properties_report_format
+                .map(|value| {
+                    normalized_page_properties_report_format(&value)
+                        .map(str::to_string)
+                        .ok_or_else(|| page_properties_report_format_error(&value))
+                })
+                .transpose()?
+                .unwrap_or_else(default_page_properties_report_format),
             filename_length: self.filename_length.unwrap_or_else(default_filename_length),
             page_href: self.page_href.unwrap_or_else(default_link_href),
             attachment_href: self.attachment_href.unwrap_or_else(default_link_href),
@@ -444,6 +457,10 @@ impl ConfigStore {
             "export.page_properties_format" => {
                 self.config.export.page_properties_format =
                     validate_page_properties_format(&as_string(value, key)?)?;
+            }
+            "export.page_properties_report_format" => {
+                self.config.export.page_properties_report_format =
+                    validate_page_properties_report_format(&as_string(value, key)?)?;
             }
             "export.filename_length" => self.config.export.filename_length = as_u64(value, key)?,
             "export.page_href" => self.config.export.page_href = as_string(value, key)?,
@@ -654,6 +671,9 @@ fn apply_export_env_vars(
     )?;
     if let Some(value) = get("CME_EXPORT__PAGE_PROPERTIES_FORMAT") {
         export.page_properties_format = validate_page_properties_format(&value)?;
+    }
+    if let Some(value) = get("CME_EXPORT__PAGE_PROPERTIES_REPORT_FORMAT") {
+        export.page_properties_report_format = validate_page_properties_report_format(&value)?;
     }
     apply_u64_env(
         &mut export.filename_length,
@@ -876,6 +896,10 @@ fn default_page_properties_format() -> String {
     "frontmatter_and_table".to_string()
 }
 
+fn default_page_properties_report_format() -> String {
+    "frozen".to_string()
+}
+
 fn validate_page_properties_format(value: &str) -> Result<String> {
     normalized_page_properties_format(value)
         .map(str::to_string)
@@ -896,6 +920,26 @@ fn normalized_page_properties_format(value: &str) -> Option<&'static str> {
 fn page_properties_format_error(value: &str) -> String {
     format!(
         "export.page_properties_format has invalid value '{value}'; expected one of frontmatter, table, frontmatter_and_table, dataview-inline-field, meta-bind-view-fields"
+    )
+}
+
+fn validate_page_properties_report_format(value: &str) -> Result<String> {
+    normalized_page_properties_report_format(value)
+        .map(str::to_string)
+        .with_context(|| page_properties_report_format_error(value))
+}
+
+fn normalized_page_properties_report_format(value: &str) -> Option<&'static str> {
+    match value {
+        "frozen" => Some("frozen"),
+        "dataview" => Some("dataview"),
+        _ => None,
+    }
+}
+
+fn page_properties_report_format_error(value: &str) -> String {
+    format!(
+        "export.page_properties_report_format has invalid value '{value}'; expected one of frozen, dataview"
     )
 }
 

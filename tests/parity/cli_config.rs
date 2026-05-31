@@ -138,6 +138,7 @@ fn env_overrides_take_precedence_without_persisting_to_config_file() {
             "CME_EXPORT__PAGE_PROPERTIES_FORMAT",
             "dataview-inline-field",
         )
+        .env("CME_EXPORT__PAGE_PROPERTIES_REPORT_FORMAT", "dataview")
         .env("CME_EXPORT__PAGE_HREF", "absolute")
         .env("CME_EXPORT__ATTACHMENT_HREF", "absolute")
         .env("CME_EXPORT__CLEANUP_STALE", "false")
@@ -170,6 +171,7 @@ fn env_overrides_take_precedence_without_persisting_to_config_file() {
         value["export"]["page_properties_format"],
         "dataview-inline-field"
     );
+    assert_eq!(value["export"]["page_properties_report_format"], "dataview");
     assert_eq!(value["export"]["page_href"], "absolute");
     assert_eq!(value["export"]["attachment_href"], "absolute");
     assert_eq!(value["export"]["cleanup_stale"], false);
@@ -215,6 +217,27 @@ fn config_set_supports_page_properties_format() {
 }
 
 #[test]
+fn config_set_supports_page_properties_report_format() {
+    let path = temp_config_path("page-properties-report-format");
+    let output = Command::new(binary())
+        .arg("--config")
+        .arg(&path)
+        .args([
+            "config",
+            "set",
+            "export.page_properties_report_format=dataview",
+        ])
+        .output()
+        .expect("run config set");
+
+    assert!(output.status.success(), "status: {:?}", output.status);
+    let stored = fs::read_to_string(&path).expect("read written config");
+    let _ = fs::remove_file(&path);
+    let value: serde_json::Value = serde_json::from_str(&stored).expect("config JSON");
+    assert_eq!(value["export"]["page_properties_report_format"], "dataview");
+}
+
+#[test]
 fn invalid_page_properties_format_fails_at_config_boundary() {
     let path = temp_config_path("invalid-page-properties-format");
     let output = Command::new(binary())
@@ -255,6 +278,66 @@ fn invalid_page_properties_format_fails_at_config_boundary() {
     assert!(!output.status.success());
     let stderr = String::from_utf8(output.stderr).expect("stderr must be UTF-8");
     assert!(stderr.contains("export.page_properties_format"), "{stderr}");
+    assert!(stderr.contains("bogus"), "{stderr}");
+}
+
+#[test]
+fn invalid_page_properties_report_format_fails_at_config_boundary() {
+    let path = temp_config_path("invalid-page-properties-report-format");
+    let output = Command::new(binary())
+        .arg("--config")
+        .arg(&path)
+        .args([
+            "config",
+            "set",
+            "export.page_properties_report_format=bogus",
+        ])
+        .output()
+        .expect("run invalid config set");
+    let _ = fs::remove_file(&path);
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr).expect("stderr must be UTF-8");
+    assert!(
+        stderr.contains("export.page_properties_report_format"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("bogus"), "{stderr}");
+
+    let path = temp_config_path("invalid-page-properties-report-format-file");
+    fs::write(
+        &path,
+        r#"{"export":{"page_properties_report_format":"bogus"}}"#,
+    )
+    .expect("write invalid page properties report config");
+    let output = Command::new(binary())
+        .arg("--config")
+        .arg(&path)
+        .args(["config", "list", "--format", "json"])
+        .output()
+        .expect("run config list with invalid file config");
+    let _ = fs::remove_file(&path);
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr).expect("stderr must be UTF-8");
+    assert!(
+        stderr.contains("export.page_properties_report_format"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("bogus"), "{stderr}");
+
+    let output = Command::new(binary())
+        .args(["config", "list", "--format", "json"])
+        .env("CME_EXPORT__PAGE_PROPERTIES_REPORT_FORMAT", "bogus")
+        .output()
+        .expect("run config list with invalid env");
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr).expect("stderr must be UTF-8");
+    assert!(
+        stderr.contains("export.page_properties_report_format"),
+        "{stderr}"
+    );
     assert!(stderr.contains("bogus"), "{stderr}");
 }
 

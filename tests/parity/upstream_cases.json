@@ -1045,7 +1045,7 @@
           "name": "TestPagePropertiesReportDataview.test_dataview_output_contains_table_clause",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/conversion_confluence.rs"
           }
         },
@@ -1053,7 +1053,7 @@
           "name": "TestPagePropertiesReportDataview.test_dataview_output_contains_from_clause",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/conversion_confluence.rs"
           }
         },
@@ -1061,7 +1061,7 @@
           "name": "TestPagePropertiesReportDataview.test_dataview_from_clause_with_current_content_ancestor",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/conversion_confluence.rs"
           }
         },
@@ -1069,7 +1069,7 @@
           "name": "TestPagePropertiesReportDataview.test_dataview_output_contains_label_in_from_clause",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/conversion_confluence.rs"
           }
         },
@@ -1077,7 +1077,7 @@
           "name": "TestPagePropertiesReportDataview.test_dataview_output_contains_sort_clause",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/conversion_confluence.rs"
           }
         },
@@ -1085,7 +1085,7 @@
           "name": "TestPagePropertiesReportDataview.test_frozen_table_when_format_is_frozen",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/conversion_confluence.rs"
           }
         },

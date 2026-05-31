@@ -10,7 +10,8 @@ use url::Url;
 
 use crate::config::{ApiDetails, AppConfig, credential_for};
 
-const PAGE_EXPAND: &str = "body.storage,body.view,body.editor2,version,history,space,ancestors";
+const PAGE_EXPAND: &str =
+    "body.storage,body.view,body.export_view,body.editor2,version,history,space,ancestors";
 
 #[derive(Debug, Clone)]
 pub struct ConfluenceClient {
@@ -274,6 +275,7 @@ pub struct Page {
     pub page_type: String,
     pub html: String,
     pub body_storage: String,
+    pub body_export: String,
     pub editor2: String,
     pub base_url: String,
     pub web_url: Option<String>,
@@ -299,8 +301,8 @@ impl Page {
         let space_key = response
             .space
             .map_or_else(|| "UNKNOWN".to_string(), |space| space.key);
-        let (html, body_storage, editor2) = response.body.map_or_else(
-            || (String::new(), String::new(), String::new()),
+        let (html, body_storage, body_export, editor2) = response.body.map_or_else(
+            || (String::new(), String::new(), String::new(), String::new()),
             |body| {
                 let body_storage = body
                     .storage
@@ -308,10 +310,13 @@ impl Page {
                 let html = body
                     .view
                     .map_or_else(|| body_storage.clone(), |view| view.value);
+                let body_export = body
+                    .export_view
+                    .map_or_else(String::new, |export_view| export_view.value);
                 let editor2 = body
                     .editor2
                     .map_or_else(String::new, |editor2| editor2.value);
-                (html, body_storage, editor2)
+                (html, body_storage, body_export, editor2)
             },
         );
         let (web_url, tiny_url) = response.links.map_or((None, None), |links| {
@@ -352,6 +357,7 @@ impl Page {
             page_type,
             html,
             body_storage,
+            body_export,
             editor2,
             base_url: base_url.to_string(),
             web_url,
@@ -614,6 +620,8 @@ struct Body {
     storage: Option<BodyRepresentation>,
     #[serde(default)]
     view: Option<BodyRepresentation>,
+    #[serde(default)]
+    export_view: Option<BodyRepresentation>,
     #[serde(default)]
     editor2: Option<BodyRepresentation>,
 }

@@ -2,9 +2,10 @@ use confluence_to_markdown::config::AppConfig;
 use confluence_to_markdown::confluence::{ConfluenceClient, ConfluenceRef, Page, PageMetadata};
 use confluence_to_markdown::markdown::{
     ConfluenceUrlFrontmatterMode, MarkdownConversionOptions, PageMarkdownOptions,
-    PagePropertiesFormat, RichFormattingOptions, TableConversionOptions, convert_page_properties,
-    page_to_markdown, page_to_markdown_with_options, parse_image_captions,
-    storage_body_to_markdown, storage_body_to_markdown_with_options,
+    PagePropertiesFormat, PagePropertiesReportFormat, PagePropertiesReportOptions,
+    RichFormattingOptions, TableConversionOptions, convert_page_properties, page_to_markdown,
+    page_to_markdown_with_options, parse_image_captions, storage_body_to_markdown,
+    storage_body_to_markdown_with_options,
 };
 
 #[test]
@@ -355,6 +356,7 @@ fn page_markdown_applies_page_properties_format_to_real_output() {
         page_type: "page".to_string(),
         html: DETAILS_HTML.to_string(),
         body_storage: String::new(),
+        body_export: String::new(),
         editor2: String::new(),
         base_url: "https://example.com".to_string(),
         web_url: None,
@@ -369,6 +371,7 @@ fn page_markdown_applies_page_properties_format_to_real_output() {
         PageMarkdownOptions {
             include_document_title: false,
             page_properties_format: PagePropertiesFormat::Frontmatter,
+            page_properties_report: PagePropertiesReportOptions::default(),
             confluence_url_mode: ConfluenceUrlFrontmatterMode::None,
             include_page_metadata: true,
             conversion: MarkdownConversionOptions::default(),
@@ -489,6 +492,332 @@ fn page_properties_duplicate_dataview_inline_fields_use_display_suffixes() {
     );
 }
 
+const PAGE_PROPERTIES_REPORT_HTML: &str = r#"
+<table class="aui metadata-summary-macro null"
+    data-cql='label = "tool-validation" and parent = "42"'
+    data-current-content-id="42"
+    data-current-space-key="TS"
+    data-first-column-heading="Title"
+    data-headings="Tool Version,Approved for Use"
+    data-sort-by="Title"
+    data-reverse-sort="false">
+</table>
+"#;
+
+const PAGE_PROPERTIES_REPORT_FROZEN_HTML: &str = r#"
+<table class="aui metadata-summary-macro null" data-cql='label = "tool-validation" and parent = "42"'>
+    <tr><th>Title</th><th>Tool Version</th><th>Approved for Use</th></tr>
+    <tr><td>Page A</td><td>1.0</td><td>Yes</td></tr>
+</table>
+"#;
+
+#[test]
+fn page_properties_report_dataview_renders_query_from_macro_attributes() {
+    let page = Page {
+        id: "42".to_string(),
+        title: "Test Page".to_string(),
+        space_key: "TS".to_string(),
+        page_type: "page".to_string(),
+        html: PAGE_PROPERTIES_REPORT_HTML.to_string(),
+        body_storage: String::new(),
+        body_export: String::new(),
+        editor2: String::new(),
+        base_url: "https://example.com".to_string(),
+        web_url: None,
+        tiny_url: None,
+        version: Some(1),
+        metadata: PageMetadata::default(),
+        ancestors: Vec::new(),
+    };
+
+    let markdown = page_to_markdown_with_options(
+        &page,
+        PageMarkdownOptions {
+            include_document_title: false,
+            page_properties_format: PagePropertiesFormat::Table,
+            page_properties_report: PagePropertiesReportOptions {
+                format: PagePropertiesReportFormat::Dataview,
+                source_path: Some("Test Space/Test Page/Test Page.md"),
+                rendered_html: None,
+            },
+            confluence_url_mode: ConfluenceUrlFrontmatterMode::None,
+            include_page_metadata: false,
+            conversion: MarkdownConversionOptions::default(),
+        },
+    );
+
+    assert!(markdown.contains("```dataview"), "{markdown}");
+    assert!(
+        markdown.contains(
+            r#"TABLE tool_version AS "Tool Version", approved_for_use AS "Approved for Use""#
+        ),
+        "{markdown}"
+    );
+    assert!(
+        markdown.contains(r#"FROM "Test Space/Test Page""#),
+        "{markdown}"
+    );
+    assert!(markdown.contains("#tool-validation"), "{markdown}");
+    assert!(markdown.contains("SORT title ASC"), "{markdown}");
+}
+
+#[test]
+fn page_properties_report_current_content_ancestor_uses_current_page_folder() {
+    let page = Page {
+        id: "99".to_string(),
+        title: "Test Page".to_string(),
+        space_key: "TS".to_string(),
+        page_type: "page".to_string(),
+        html: r#"
+            <table class="aui metadata-summary-macro null"
+                data-cql='label = "tool" and ancestor = currentContent()'
+                data-current-content-id="99"
+                data-current-space-key="TS"
+                data-first-column-heading="Name"
+                data-headings="Vendor"
+                data-sort-by="Name"
+                data-reverse-sort="false">
+            </table>
+        "#
+        .to_string(),
+        body_storage: String::new(),
+        body_export: String::new(),
+        editor2: String::new(),
+        base_url: "https://example.com".to_string(),
+        web_url: None,
+        tiny_url: None,
+        version: Some(1),
+        metadata: PageMetadata::default(),
+        ancestors: Vec::new(),
+    };
+
+    let markdown = page_to_markdown_with_options(
+        &page,
+        PageMarkdownOptions {
+            include_document_title: false,
+            page_properties_format: PagePropertiesFormat::Table,
+            page_properties_report: PagePropertiesReportOptions {
+                format: PagePropertiesReportFormat::Dataview,
+                source_path: Some("Test Space/Test Page/Test Page.md"),
+                rendered_html: None,
+            },
+            confluence_url_mode: ConfluenceUrlFrontmatterMode::None,
+            include_page_metadata: false,
+            conversion: MarkdownConversionOptions::default(),
+        },
+    );
+
+    assert!(
+        markdown.contains(r#"FROM "Test Space/Test Page""#),
+        "{markdown}"
+    );
+    assert!(markdown.contains("#tool"), "{markdown}");
+    assert!(
+        markdown.contains(r#"TABLE vendor AS "Vendor""#),
+        "{markdown}"
+    );
+}
+
+#[test]
+fn page_properties_report_dataview_accepts_compact_current_parent_cql() {
+    let page = Page {
+        id: "42".to_string(),
+        title: "Test Page".to_string(),
+        space_key: "TS".to_string(),
+        page_type: "page".to_string(),
+        html: r#"
+            <table class="aui metadata-summary-macro null"
+                data-cql='label = "tool" and parent=42'
+                data-current-content-id="42"
+                data-current-space-key="TS"
+                data-headings="Vendor"
+                data-sort-by="Title"
+                data-reverse-sort="false">
+            </table>
+        "#
+        .to_string(),
+        body_storage: String::new(),
+        body_export: String::new(),
+        editor2: String::new(),
+        base_url: "https://example.com".to_string(),
+        web_url: None,
+        tiny_url: None,
+        version: Some(1),
+        metadata: PageMetadata::default(),
+        ancestors: Vec::new(),
+    };
+
+    let markdown = page_to_markdown_with_options(
+        &page,
+        PageMarkdownOptions {
+            include_document_title: false,
+            page_properties_format: PagePropertiesFormat::Table,
+            page_properties_report: PagePropertiesReportOptions {
+                format: PagePropertiesReportFormat::Dataview,
+                source_path: Some("Test Space/Test Page/Test Page.md"),
+                rendered_html: None,
+            },
+            confluence_url_mode: ConfluenceUrlFrontmatterMode::None,
+            include_page_metadata: false,
+            conversion: MarkdownConversionOptions::default(),
+        },
+    );
+
+    assert!(
+        markdown.contains(r#"FROM "Test Space/Test Page" AND #tool"#),
+        "{markdown}"
+    );
+}
+
+#[test]
+fn page_properties_report_dataview_omits_current_folder_for_other_parent() {
+    let page = Page {
+        id: "42".to_string(),
+        title: "Test Page".to_string(),
+        space_key: "TS".to_string(),
+        page_type: "page".to_string(),
+        html: r#"
+            <table class="aui metadata-summary-macro null"
+                data-cql='label = "tool" and parent = "999"'
+                data-current-content-id="42"
+                data-current-space-key="TS"
+                data-headings="Vendor"
+                data-sort-by="Title"
+                data-reverse-sort="false">
+            </table>
+        "#
+        .to_string(),
+        body_storage: String::new(),
+        body_export: String::new(),
+        editor2: String::new(),
+        base_url: "https://example.com".to_string(),
+        web_url: None,
+        tiny_url: None,
+        version: Some(1),
+        metadata: PageMetadata::default(),
+        ancestors: Vec::new(),
+    };
+
+    let markdown = page_to_markdown_with_options(
+        &page,
+        PageMarkdownOptions {
+            include_document_title: false,
+            page_properties_format: PagePropertiesFormat::Table,
+            page_properties_report: PagePropertiesReportOptions {
+                format: PagePropertiesReportFormat::Dataview,
+                source_path: Some("Test Space/Test Page/Test Page.md"),
+                rendered_html: None,
+            },
+            confluence_url_mode: ConfluenceUrlFrontmatterMode::None,
+            include_page_metadata: false,
+            conversion: MarkdownConversionOptions::default(),
+        },
+    );
+
+    assert!(markdown.contains("FROM #tool"), "{markdown}");
+    assert!(
+        !markdown.contains(r#"FROM "Test Space/Test Page""#),
+        "{markdown}"
+    );
+}
+
+#[test]
+fn page_properties_report_frozen_keeps_rendered_table() {
+    let page = Page {
+        id: "42".to_string(),
+        title: "Test Page".to_string(),
+        space_key: "TS".to_string(),
+        page_type: "page".to_string(),
+        html: PAGE_PROPERTIES_REPORT_HTML.to_string(),
+        body_storage: String::new(),
+        body_export: PAGE_PROPERTIES_REPORT_FROZEN_HTML.to_string(),
+        editor2: String::new(),
+        base_url: "https://example.com".to_string(),
+        web_url: None,
+        tiny_url: None,
+        version: Some(1),
+        metadata: PageMetadata::default(),
+        ancestors: Vec::new(),
+    };
+
+    let markdown = page_to_markdown_with_options(
+        &page,
+        PageMarkdownOptions {
+            include_document_title: false,
+            page_properties_format: PagePropertiesFormat::Table,
+            page_properties_report: PagePropertiesReportOptions {
+                format: PagePropertiesReportFormat::Frozen,
+                source_path: Some("Test Space/Test Page/Test Page.md"),
+                rendered_html: Some(PAGE_PROPERTIES_REPORT_FROZEN_HTML),
+            },
+            confluence_url_mode: ConfluenceUrlFrontmatterMode::None,
+            include_page_metadata: false,
+            conversion: MarkdownConversionOptions::default(),
+        },
+    );
+
+    assert!(!markdown.contains("```dataview"), "{markdown}");
+    assert!(markdown.contains("Page A"), "{markdown}");
+    assert!(
+        markdown.contains("| Title | Tool Version | Approved for Use |"),
+        "{markdown}"
+    );
+}
+
+#[test]
+fn page_properties_report_frozen_matches_rendered_table_by_cql() {
+    let page = Page {
+        id: "42".to_string(),
+        title: "Test Page".to_string(),
+        space_key: "TS".to_string(),
+        page_type: "page".to_string(),
+        html: r#"
+            <table class="aui metadata-summary-macro null"
+                data-cql='label = "first" and parent = "42"'
+                data-current-content-id="42">
+            </table>
+            <table class="aui metadata-summary-macro null"
+                data-cql='label = "second" and parent = "42"'
+                data-current-content-id="42">
+            </table>
+        "#
+        .to_string(),
+        body_storage: String::new(),
+        body_export: r#"
+            <table class="aui metadata-summary-macro null" data-cql='label = "second" and parent = "42"'>
+                <tr><th>Title</th></tr>
+                <tr><td>Second Report</td></tr>
+            </table>
+        "#
+        .to_string(),
+        editor2: String::new(),
+        base_url: "https://example.com".to_string(),
+        web_url: None,
+        tiny_url: None,
+        version: Some(1),
+        metadata: PageMetadata::default(),
+        ancestors: Vec::new(),
+    };
+
+    let markdown = page_to_markdown_with_options(
+        &page,
+        PageMarkdownOptions {
+            include_document_title: false,
+            page_properties_format: PagePropertiesFormat::Table,
+            page_properties_report: PagePropertiesReportOptions {
+                format: PagePropertiesReportFormat::Frozen,
+                source_path: Some("Test Space/Test Page/Test Page.md"),
+                rendered_html: Some(&page.body_export),
+            },
+            confluence_url_mode: ConfluenceUrlFrontmatterMode::None,
+            include_page_metadata: false,
+            conversion: MarkdownConversionOptions::default(),
+        },
+    );
+
+    assert!(markdown.contains("Second Report"), "{markdown}");
+}
+
 #[test]
 fn page_from_url_prefers_legacy_page_id_query_parameter() {
     let reference = ConfluenceRef::parse(
@@ -509,6 +838,7 @@ fn frontmatter_contains_confluence_web_url_when_available() {
         page_type: "page".to_string(),
         html: "<p>body</p>".to_string(),
         body_storage: String::new(),
+        body_export: String::new(),
         editor2: String::new(),
         base_url: "https://example.com".to_string(),
         web_url: Some("https://example.com/display/TS/Test+Page".to_string()),
@@ -523,6 +853,7 @@ fn frontmatter_contains_confluence_web_url_when_available() {
         PageMarkdownOptions {
             include_document_title: false,
             page_properties_format: PagePropertiesFormat::Table,
+            page_properties_report: PagePropertiesReportOptions::default(),
             confluence_url_mode: ConfluenceUrlFrontmatterMode::Webui,
             include_page_metadata: true,
             conversion: MarkdownConversionOptions::default(),
@@ -542,6 +873,7 @@ fn frontmatter_contains_tinyui_or_both_urls_by_mode() {
         page_type: "page".to_string(),
         html: "<p>body</p>".to_string(),
         body_storage: String::new(),
+        body_export: String::new(),
         editor2: String::new(),
         base_url: "https://example.com".to_string(),
         web_url: Some("https://example.com/display/TS/Test+Page".to_string()),
@@ -556,6 +888,7 @@ fn frontmatter_contains_tinyui_or_both_urls_by_mode() {
         PageMarkdownOptions {
             include_document_title: false,
             page_properties_format: PagePropertiesFormat::Table,
+            page_properties_report: PagePropertiesReportOptions::default(),
             confluence_url_mode: ConfluenceUrlFrontmatterMode::Tinyui,
             include_page_metadata: true,
             conversion: MarkdownConversionOptions::default(),
@@ -569,6 +902,7 @@ fn frontmatter_contains_tinyui_or_both_urls_by_mode() {
         PageMarkdownOptions {
             include_document_title: false,
             page_properties_format: PagePropertiesFormat::Table,
+            page_properties_report: PagePropertiesReportOptions::default(),
             confluence_url_mode: ConfluenceUrlFrontmatterMode::Both,
             include_page_metadata: true,
             conversion: MarkdownConversionOptions::default(),
@@ -587,6 +921,7 @@ fn frontmatter_omits_urls_for_none_empty_or_page_property_override() {
         page_type: "page".to_string(),
         html: "<p>body</p>".to_string(),
         body_storage: String::new(),
+        body_export: String::new(),
         editor2: String::new(),
         base_url: "https://example.com".to_string(),
         web_url: Some("https://example.com/display/TS/Test+Page".to_string()),
@@ -613,6 +948,7 @@ fn frontmatter_omits_urls_for_none_empty_or_page_property_override() {
         PageMarkdownOptions {
             include_document_title: false,
             page_properties_format: PagePropertiesFormat::Frontmatter,
+            page_properties_report: PagePropertiesReportOptions::default(),
             confluence_url_mode: ConfluenceUrlFrontmatterMode::None,
             include_page_metadata: true,
             conversion: MarkdownConversionOptions::default(),
@@ -630,6 +966,7 @@ fn frontmatter_omits_urls_for_none_empty_or_page_property_override() {
         PageMarkdownOptions {
             include_document_title: false,
             page_properties_format: PagePropertiesFormat::Frontmatter,
+            page_properties_report: PagePropertiesReportOptions::default(),
             confluence_url_mode: ConfluenceUrlFrontmatterMode::Both,
             include_page_metadata: true,
             conversion: MarkdownConversionOptions::default(),
@@ -643,6 +980,7 @@ fn frontmatter_omits_urls_for_none_empty_or_page_property_override() {
         PageMarkdownOptions {
             include_document_title: false,
             page_properties_format: PagePropertiesFormat::Frontmatter,
+            page_properties_report: PagePropertiesReportOptions::default(),
             confluence_url_mode: ConfluenceUrlFrontmatterMode::Both,
             include_page_metadata: true,
             conversion: MarkdownConversionOptions::default(),
@@ -662,6 +1000,7 @@ fn page_metadata_frontmatter_is_configurable_and_skips_empty_fields() {
         page_type: "page".to_string(),
         html: "<p>body</p>".to_string(),
         body_storage: String::new(),
+        body_export: String::new(),
         editor2: String::new(),
         base_url: "https://example.com".to_string(),
         web_url: None,
@@ -681,6 +1020,7 @@ fn page_metadata_frontmatter_is_configurable_and_skips_empty_fields() {
         PageMarkdownOptions {
             include_document_title: false,
             page_properties_format: PagePropertiesFormat::Table,
+            page_properties_report: PagePropertiesReportOptions::default(),
             confluence_url_mode: ConfluenceUrlFrontmatterMode::None,
             include_page_metadata: false,
             conversion: MarkdownConversionOptions::default(),
@@ -700,6 +1040,7 @@ fn page_metadata_frontmatter_is_configurable_and_skips_empty_fields() {
         PageMarkdownOptions {
             include_document_title: false,
             page_properties_format: PagePropertiesFormat::Table,
+            page_properties_report: PagePropertiesReportOptions::default(),
             confluence_url_mode: ConfluenceUrlFrontmatterMode::None,
             include_page_metadata: true,
             conversion: MarkdownConversionOptions::default(),
@@ -731,6 +1072,7 @@ fn page_metadata_frontmatter_is_configurable_and_skips_empty_fields() {
         PageMarkdownOptions {
             include_document_title: false,
             page_properties_format: PagePropertiesFormat::Table,
+            page_properties_report: PagePropertiesReportOptions::default(),
             confluence_url_mode: ConfluenceUrlFrontmatterMode::None,
             include_page_metadata: true,
             conversion: MarkdownConversionOptions::default(),
@@ -761,6 +1103,7 @@ fn page_property_metadata_values_take_precedence_over_api_metadata() {
         "#
         .to_string(),
         body_storage: String::new(),
+        body_export: String::new(),
         editor2: String::new(),
         base_url: "https://example.com".to_string(),
         web_url: None,
@@ -780,6 +1123,7 @@ fn page_property_metadata_values_take_precedence_over_api_metadata() {
         PageMarkdownOptions {
             include_document_title: false,
             page_properties_format: PagePropertiesFormat::Frontmatter,
+            page_properties_report: PagePropertiesReportOptions::default(),
             confluence_url_mode: ConfluenceUrlFrontmatterMode::None,
             include_page_metadata: true,
             conversion: MarkdownConversionOptions::default(),
@@ -816,6 +1160,7 @@ fn confluence_frontmatter_values_with_yaml_sensitive_text_remain_valid_yaml() {
         "#
         .to_string(),
         body_storage: String::new(),
+        body_export: String::new(),
         editor2: String::new(),
         base_url: "https://example.com".to_string(),
         web_url: Some("https://example.com/display/TEAM/Test+Page".to_string()),
@@ -835,6 +1180,7 @@ fn confluence_frontmatter_values_with_yaml_sensitive_text_remain_valid_yaml() {
         PageMarkdownOptions {
             include_document_title: false,
             page_properties_format: PagePropertiesFormat::Frontmatter,
+            page_properties_report: PagePropertiesReportOptions::default(),
             confluence_url_mode: ConfluenceUrlFrontmatterMode::Webui,
             include_page_metadata: true,
             conversion: MarkdownConversionOptions::default(),
@@ -868,6 +1214,7 @@ fn confluence_frontmatter_values_with_yaml_sensitive_text_remain_valid_yaml() {
         PageMarkdownOptions {
             include_document_title: false,
             page_properties_format: PagePropertiesFormat::Table,
+            page_properties_report: PagePropertiesReportOptions::default(),
             confluence_url_mode: ConfluenceUrlFrontmatterMode::None,
             include_page_metadata: true,
             conversion: MarkdownConversionOptions::default(),
@@ -905,6 +1252,7 @@ fn confluence_frontmatter_yaml_implicit_scalars_remain_strings() {
         "#
         .to_string(),
         body_storage: String::new(),
+        body_export: String::new(),
         editor2: String::new(),
         base_url: "https://example.com".to_string(),
         web_url: None,
@@ -919,6 +1267,7 @@ fn confluence_frontmatter_yaml_implicit_scalars_remain_strings() {
         PageMarkdownOptions {
             include_document_title: false,
             page_properties_format: PagePropertiesFormat::Frontmatter,
+            page_properties_report: PagePropertiesReportOptions::default(),
             confluence_url_mode: ConfluenceUrlFrontmatterMode::None,
             include_page_metadata: true,
             conversion: MarkdownConversionOptions::default(),
@@ -945,7 +1294,10 @@ async fn confluence_response_metadata_populates_page_model() {
         "type": "blogpost",
         "title": "Test Page",
         "space": {"key": "TEAM"},
-        "body": {"storage": {"value": "<p>Hello</p>"}},
+        "body": {
+            "storage": {"value": "<p>Hello</p>"},
+            "export_view": {"value": "<table class=\"metadata-summary-macro\"><tr><td>Page A</td></tr></table>"}
+        },
         "version": {
             "number": 7,
             "when": "2026-04-12T10:34:00.000+02:00",
@@ -979,7 +1331,13 @@ async fn confluence_response_metadata_populates_page_model() {
         "metadata fetch must request history expansion: {}",
         requests[0]
     );
+    assert!(
+        requests[0].contains("body.export_view"),
+        "frozen page properties reports require export-view expansion: {}",
+        requests[0]
+    );
     assert_eq!(page.page_type, "blogpost");
+    assert!(page.body_export.contains("Page A"), "{page:?}");
     assert_eq!(
         page.metadata.created.as_deref(),
         Some("2024-08-15T08:34:12.000+02:00")
@@ -1145,6 +1503,7 @@ fn page_markdown_preserves_nested_table_html_in_main_output() {
         "
         .to_string(),
         body_storage: String::new(),
+        body_export: String::new(),
         editor2: String::new(),
         base_url: "https://example.com".to_string(),
         web_url: None,

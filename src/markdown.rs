@@ -17,7 +17,8 @@ pub use drawio::{
 };
 pub use image_captions::parse_image_captions;
 pub use page_properties::{
-    PagePropertiesConversion, PagePropertiesFormat, convert_page_properties,
+    PagePropertiesConversion, PagePropertiesFormat, PagePropertiesReportFormat,
+    PagePropertiesReportOptions, convert_page_properties,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -56,20 +57,26 @@ pub enum IncludeMacroMode {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct PageMarkdownOptions {
+pub struct PageMarkdownOptions<'a> {
     pub include_document_title: bool,
     pub page_properties_format: PagePropertiesFormat,
+    pub page_properties_report: PagePropertiesReportOptions<'a>,
     pub confluence_url_mode: ConfluenceUrlFrontmatterMode,
     pub include_page_metadata: bool,
     pub conversion: MarkdownConversionOptions,
 }
 
-impl PageMarkdownOptions {
+impl PageMarkdownOptions<'_> {
     #[must_use]
     pub const fn new(include_document_title: bool) -> Self {
         Self {
             include_document_title,
             page_properties_format: PagePropertiesFormat::Table,
+            page_properties_report: PagePropertiesReportOptions {
+                format: PagePropertiesReportFormat::Frozen,
+                source_path: None,
+                rendered_html: None,
+            },
             confluence_url_mode: ConfluenceUrlFrontmatterMode::None,
             include_page_metadata: true,
             conversion: MarkdownConversionOptions::default_enabled(),
@@ -149,9 +156,12 @@ pub fn page_to_markdown(page: &Page, include_document_title: bool) -> String {
 }
 
 #[must_use]
-pub fn page_to_markdown_with_options(page: &Page, options: PageMarkdownOptions) -> String {
-    let page_properties =
-        page_properties::preprocess_page_properties(&page.html, options.page_properties_format);
+pub fn page_to_markdown_with_options(page: &Page, options: PageMarkdownOptions<'_>) -> String {
+    let page_properties = page_properties::preprocess_page_properties_with_report(
+        &page.html,
+        options.page_properties_format,
+        options.page_properties_report,
+    );
     let body = storage_body_to_markdown_with_context_and_options(
         &page_properties.html,
         &page.editor2,
@@ -939,6 +949,7 @@ mod tests {
             page_type: "page".to_string(),
             html: "<p>Hello <strong>world</strong></p>".to_string(),
             body_storage: String::new(),
+            body_export: String::new(),
             editor2: String::new(),
             base_url: "https://example.test".to_string(),
             web_url: None,
@@ -994,6 +1005,7 @@ mod tests {
                 r#"</ac:plain-text-body></ac:structured-macro>"#
             )
             .to_string(),
+            body_export: String::new(),
             editor2: String::new(),
             base_url: "https://example.test".to_string(),
             web_url: None,
