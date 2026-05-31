@@ -34,6 +34,24 @@ ctm config set \
   auth.confluence.https://company.atlassian.net.api_token=...
 ```
 
+For Confluence Server/Data Center instances that require browser-style session
+login, provide username/password credentials and enable session login:
+
+```sh
+export CME_AUTH__CONFLUENCE__USERNAME="user@example.com"
+export CME_AUTH__CONFLUENCE__PASSWORD="..."
+export CME_AUTH__CONFLUENCE__SESSION_LOGIN=true
+
+# or
+ctm config set \
+  auth.confluence.https://confluence.company.com.username=user@example.com \
+  auth.confluence.https://confluence.company.com.password=... \
+  auth.confluence.https://confluence.company.com.session_login=true
+```
+
+Session cookies are kept in the in-memory HTTP client cookie store for the
+current process and are not written to the config file.
+
 ## Output
 
 By default files are written to the current directory using:
@@ -56,7 +74,7 @@ Implemented now:
 
 - Confluence REST API v1 page, descendant, and space traversal
 - Cloud and Server/Data Center URL parsing for common page and space URLs
-- Basic Auth and Bearer PAT authentication
+- Basic Auth, Bearer PAT, and in-memory session-cookie authentication
 - HTML storage body to Markdown conversion
 - YAML front matter with Confluence page metadata
 

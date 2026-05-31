@@ -50,7 +50,7 @@ async fn run_export(
     overrides: &CliOverrides,
     scope: ExportScope,
 ) -> Result<()> {
-    let config = effective_config(store.config(), overrides);
+    let config = effective_config(store.config(), overrides)?;
     let client = ConfluenceClient::new(config.clone())?;
     let stats = export(&client, &config, scope).await?;
     eprintln!(
@@ -70,8 +70,8 @@ fn handle_config_command(
     match command {
         ConfigCommand::List { format } => {
             let store = ConfigStore::load(config_path)?;
-            let config = effective_config(store.config(), overrides);
-            let value = serde_json::to_value(config)?;
+            let config = effective_config(store.config(), overrides)?;
+            let value = config.redacted_value()?;
             match format.as_str() {
                 "json" => println!("{}", serde_json::to_string_pretty(&value)?),
                 "yaml" | "yml" => print!("{}", serde_yaml::to_string(&value)?),
@@ -80,7 +80,7 @@ fn handle_config_command(
         }
         ConfigCommand::Get { key } => {
             let store = ConfigStore::load(config_path)?;
-            let config = effective_config(store.config(), overrides);
+            let config = effective_config(store.config(), overrides)?;
             let value = config.get(&key)?;
             match value {
                 serde_json::Value::String(text) => println!("{text}"),
@@ -112,6 +112,6 @@ fn handle_config_command(
     Ok(())
 }
 
-fn effective_config(config: &AppConfig, overrides: &CliOverrides) -> AppConfig {
-    config.with_env_overrides().with_overrides(overrides)
+fn effective_config(config: &AppConfig, overrides: &CliOverrides) -> Result<AppConfig> {
+    Ok(config.with_env_overrides()?.with_overrides(overrides))
 }

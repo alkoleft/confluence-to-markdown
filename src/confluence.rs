@@ -1,18 +1,23 @@
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use reqwest::cookie::{CookieStore, Jar};
 use reqwest::{Client, RequestBuilder};
 use serde::Deserialize;
 use url::Url;
 
 use crate::config::{ApiDetails, AppConfig, credential_for};
 
-const PAGE_EXPAND: &str = "body.storage,version,space,ancestors";
+const PAGE_EXPAND: &str = "body.storage,body.view,body.editor2,version,space,ancestors";
 
 #[derive(Debug, Clone)]
 pub struct ConfluenceClient {
     http: Client,
+    cookie_jar: Arc<Jar>,
     config: AppConfig,
+    session_logins: Arc<Mutex<HashSet<String>>>,
 }
 
 impl ConfluenceClient {
@@ -22,16 +27,23 @@ impl ConfluenceClient {
     ///
     /// Returns an error when the HTTP client cannot be constructed.
     pub fn new(config: AppConfig) -> Result<Self> {
+        let cookie_jar = Arc::new(Jar::default());
         let http = Client::builder()
             .timeout(Duration::from_secs(config.connection_config.timeout))
             .danger_accept_invalid_certs(!config.connection_config.verify_ssl)
+            .cookie_provider(cookie_jar.clone())
             .user_agent(format!(
                 "confluence-to-markdown/{}",
                 env!("CARGO_PKG_VERSION")
             ))
             .build()
             .context("failed to create HTTP client")?;
-        Ok(Self { http, config })
+        Ok(Self {
+            http,
+            cookie_jar,
+            config,
+            session_logins: Arc::new(Mutex::new(HashSet::new())),
+        })
     }
 
     /// Fetch one page described by a Confluence page URL.
@@ -78,11 +90,13 @@ impl ConfluenceClient {
 
     async fn page_by_id(&self, base_url: &str, page_id: &str) -> Result<Page> {
         let url = api_url(base_url, &format!("/content/{page_id}"))?;
-        let response = self
-            .request(
+        let request = self
+            .prepare_request(
                 base_url,
                 self.http.get(url).query(&[("expand", PAGE_EXPAND)]),
             )
+            .await?;
+        let response = request
             .send()
             .await?
             .error_for_status()?
@@ -93,8 +107,8 @@ impl ConfluenceClient {
 
     async fn page_by_title(&self, base_url: &str, space_key: &str, title: &str) -> Result<Page> {
         let url = api_url(base_url, "/content")?;
-        let response = self
-            .request(
+        let request = self
+            .prepare_request(
                 base_url,
                 self.http.get(url).query(&[
                     ("spaceKey", space_key),
@@ -103,6 +117,8 @@ impl ConfluenceClient {
                     ("expand", PAGE_EXPAND),
                 ]),
             )
+            .await?;
+        let response = request
             .send()
             .await?
             .error_for_status()?
@@ -154,7 +170,8 @@ impl ConfluenceClient {
                 request = request.query(&[(*key, *value)]);
             }
             let page = self
-                .request(base_url, request)
+                .prepare_request(base_url, request)
+                .await?
                 .send()
                 .await?
                 .error_for_status()?
@@ -172,18 +189,80 @@ impl ConfluenceClient {
         Ok(pages)
     }
 
-    fn request(&self, base_url: &str, request: RequestBuilder) -> RequestBuilder {
-        match credential_for(&self.config.auth, base_url) {
+    async fn prepare_request(
+        &self,
+        base_url: &str,
+        request: RequestBuilder,
+    ) -> Result<RequestBuilder> {
+        let request = match credential_for(&self.config.auth, base_url).cloned() {
             Some(ApiDetails { pat, .. }) if !pat.is_empty() => request.bearer_auth(pat),
             Some(ApiDetails {
                 username,
                 api_token,
+                session_login: false,
                 ..
             }) if !username.is_empty() && !api_token.is_empty() => {
                 request.basic_auth(username, Some(api_token))
             }
+            Some(details) if details.session_login => {
+                self.ensure_session_login(base_url, &details).await?;
+                request
+            }
             _ => request,
+        };
+        Ok(request)
+    }
+
+    async fn ensure_session_login(&self, base_url: &str, credentials: &ApiDetails) -> Result<()> {
+        if self.has_session_login(base_url) {
+            return Ok(());
         }
+        if credentials.username.is_empty() || credentials.api_token.is_empty() {
+            anyhow::bail!("session login for {base_url} requires username and password");
+        }
+        if is_cloud_base_url(base_url) {
+            anyhow::bail!("session login is only supported for Confluence Server/Data Center URLs");
+        }
+
+        let login_url = web_url(base_url, "/dologin.action")?;
+        let response = self
+            .http
+            .post(login_url)
+            .form(&[
+                ("os_username", credentials.username.as_str()),
+                ("os_password", credentials.api_token.as_str()),
+                ("login", "Log in"),
+            ])
+            .send()
+            .await
+            .with_context(|| {
+                format!("failed to perform Confluence session login for {base_url}")
+            })?;
+        response
+            .error_for_status()
+            .with_context(|| format!("Confluence session login failed for {base_url}"))?;
+        if !self.has_cookie_for_base(base_url)? {
+            anyhow::bail!(
+                "Confluence session login for {base_url} did not return a session cookie"
+            );
+        }
+        self.session_logins
+            .lock()
+            .expect("session login state")
+            .insert(base_url.to_string());
+        Ok(())
+    }
+
+    fn has_session_login(&self, base_url: &str) -> bool {
+        self.session_logins
+            .lock()
+            .expect("session login state")
+            .contains(base_url)
+    }
+
+    fn has_cookie_for_base(&self, base_url: &str) -> Result<bool> {
+        let url = web_url(base_url, "/")?;
+        Ok(self.cookie_jar.cookies(&url).is_some())
     }
 }
 
@@ -193,6 +272,8 @@ pub struct Page {
     pub title: String,
     pub space_key: String,
     pub html: String,
+    pub body_storage: String,
+    pub editor2: String,
     pub base_url: String,
     pub web_url: Option<String>,
     pub version: Option<u64>,
@@ -206,9 +287,21 @@ impl Page {
         let space_key = response
             .space
             .map_or_else(|| "UNKNOWN".to_string(), |space| space.key);
-        let html = response
-            .body
-            .map_or_else(String::new, |body| body.storage.value);
+        let (html, body_storage, editor2) = response.body.map_or_else(
+            || (String::new(), String::new(), String::new()),
+            |body| {
+                let body_storage = body
+                    .storage
+                    .map_or_else(String::new, |storage| storage.value);
+                let html = body
+                    .view
+                    .map_or_else(|| body_storage.clone(), |view| view.value);
+                let editor2 = body
+                    .editor2
+                    .map_or_else(String::new, |editor2| editor2.value);
+                (html, body_storage, editor2)
+            },
+        );
         let web_url = response
             .links
             .and_then(|links| links.webui)
@@ -224,6 +317,8 @@ impl Page {
             title,
             space_key,
             html,
+            body_storage,
+            editor2,
             base_url: base_url.to_string(),
             web_url,
             version,
@@ -232,23 +327,49 @@ impl Page {
     }
 }
 
-#[derive(Debug, Clone)]
-struct ConfluenceRef {
-    base_url: String,
-    space_key: Option<String>,
-    page_id: Option<String>,
-    page_title: Option<String>,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfluenceRef {
+    pub base_url: String,
+    pub space_key: Option<String>,
+    pub page_id: Option<String>,
+    pub page_title: Option<String>,
 }
 
 impl ConfluenceRef {
-    fn parse(raw_url: &str) -> Result<Self> {
+    /// Parse a full Confluence URL into a typed reference.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the URL is invalid or cannot be mapped to a Confluence reference.
+    pub fn parse(raw_url: &str) -> Result<Self> {
         let url = Url::parse(raw_url).with_context(|| format!("invalid URL '{raw_url}'"))?;
         let base_url = extract_base_url(&url);
         let query_page_id = url
             .query_pairs()
             .find_map(|(key, value)| (key == "pageId").then(|| value.into_owned()));
 
-        let mut segments = path_segments_after_base(&url);
+        Self::from_parts(base_url, query_page_id, path_segments_after_base(&url))
+            .with_context(|| format!("URL does not contain a Confluence reference: {raw_url}"))
+    }
+
+    #[must_use]
+    pub fn parse_path(path: &str) -> Option<Self> {
+        if path.contains("://") {
+            return Self::parse(path).ok();
+        }
+        let url = Url::parse(&format!(
+            "https://placeholder.test/{}",
+            path.trim_start_matches('/')
+        ))
+        .ok()?;
+        Self::from_parts(String::new(), None, path_segments_after_base(&url))
+    }
+
+    fn from_parts(
+        base_url: String,
+        query_page_id: Option<String>,
+        mut segments: Vec<String>,
+    ) -> Option<Self> {
         if segments.first().is_some_and(|segment| segment == "wiki") {
             segments.remove(0);
         }
@@ -263,7 +384,14 @@ impl ConfluenceRef {
                 .get(index + 2)
                 .is_some_and(|segment| segment == "pages")
             {
-                page_id = page_id.or_else(|| segments.get(index + 3).cloned());
+                let parsed_page_id = segments.get(index + 3)?;
+                if !parsed_page_id
+                    .chars()
+                    .all(|character| character.is_ascii_digit())
+                {
+                    return None;
+                }
+                page_id = page_id.or_else(|| Some(parsed_page_id.clone()));
                 page_title = segments.get(index + 4).cloned();
             }
         } else if segments.first().is_some_and(|segment| segment == "display") {
@@ -274,7 +402,14 @@ impl ConfluenceRef {
             page_title = segments.get(1).cloned();
         }
 
-        Ok(Self {
+        if page_id
+            .as_deref()
+            .is_some_and(|id| !id.chars().all(|character| character.is_ascii_digit()))
+        {
+            return None;
+        }
+
+        Some(Self {
             base_url,
             space_key,
             page_id,
@@ -314,11 +449,10 @@ fn extract_base_url(url: &Url) -> String {
         "plugins",
         "dosearchsite.action",
     ];
-    let context = segments
+    let route_index = segments
         .iter()
-        .take_while(|segment| !route_segments.contains(&segment.as_str()))
-        .cloned()
-        .collect::<Vec<_>>();
+        .position(|segment| route_segments.contains(&segment.as_str()));
+    let context = route_index.map_or_else(Vec::new, |index| segments[..index].to_vec());
 
     if context.is_empty() {
         origin
@@ -347,11 +481,11 @@ fn path_segments_after_base(url: &Url) -> Vec<String> {
         "plugins",
         "dosearchsite.action",
     ];
-    while segments
-        .first()
-        .is_some_and(|segment| !route_segments.contains(&segment.as_str()))
+    if let Some(index) = segments
+        .iter()
+        .position(|segment| route_segments.contains(&segment.as_str()))
     {
-        segments.remove(0);
+        segments.drain(0..index);
     }
     segments
 }
@@ -362,13 +496,34 @@ fn decode_segment(segment: &str) -> String {
 
 fn api_url(base_url: &str, path: &str) -> Result<Url> {
     let mut base = Url::parse(base_url)?;
-    let prefix = if base.path().contains("/ex/confluence/") {
-        "/wiki/rest/api"
+    let prefix = if is_cloud_url(&base) {
+        "wiki/rest/api"
     } else {
-        "/rest/api"
+        "rest/api"
     };
-    base.set_path(&format!("{prefix}/{}", path.trim_start_matches('/')));
+    let base_path = base.path().trim_end_matches('/');
+    base.set_path(&format!(
+        "{base_path}/{prefix}/{}",
+        path.trim_start_matches('/')
+    ));
     Ok(base)
+}
+
+fn web_url(base_url: &str, path: &str) -> Result<Url> {
+    let mut base = Url::parse(base_url)?;
+    let base_path = base.path().trim_end_matches('/');
+    base.set_path(&format!("{base_path}/{}", path.trim_start_matches('/')));
+    Ok(base)
+}
+
+fn is_cloud_base_url(base_url: &str) -> bool {
+    Url::parse(base_url).is_ok_and(|url| is_cloud_url(&url))
+}
+
+fn is_cloud_url(url: &Url) -> bool {
+    url.host_str()
+        .is_some_and(|host| host.ends_with(".atlassian.net"))
+        || url.path().contains("/ex/confluence/")
 }
 
 fn join_web_url(base_url: &str, path: &str) -> String {
@@ -411,11 +566,16 @@ struct Space {
 
 #[derive(Debug, Deserialize)]
 struct Body {
-    storage: Storage,
+    #[serde(default)]
+    storage: Option<BodyRepresentation>,
+    #[serde(default)]
+    view: Option<BodyRepresentation>,
+    #[serde(default)]
+    editor2: Option<BodyRepresentation>,
 }
 
 #[derive(Debug, Deserialize)]
-struct Storage {
+struct BodyRepresentation {
     value: String,
 }
 

@@ -1,21 +1,24 @@
 use std::fmt::Write as _;
 
+use dom_query::Document;
 use quick_html2md::{MarkdownOptions, html_to_markdown_with_options};
 
 use crate::confluence::Page;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IncludeMacroMode {
+    Inline,
+    Transclusion,
+}
+
 #[must_use]
 pub fn page_to_markdown(page: &Page, include_document_title: bool) -> String {
-    let options = MarkdownOptions::new()
-        .include_links(true)
-        .include_images(true)
-        .preserve_tables(true)
-        .preserve_code(true)
-        .preserve_lists(true)
-        .preserve_blockquotes(true);
-
-    let mut body = html_to_markdown_with_options(&page.html, &options);
-    body = body.trim().to_string();
+    let body = storage_body_to_markdown_with_context(
+        &page.html,
+        &page.editor2,
+        &page.body_storage,
+        IncludeMacroMode::Inline,
+    );
 
     let mut output = String::new();
     output.push_str("---\n");
@@ -43,15 +46,540 @@ pub fn page_to_markdown(page: &Page, include_document_title: bool) -> String {
     output
 }
 
+#[must_use]
+pub fn storage_body_to_markdown(html: &str) -> String {
+    storage_body_to_markdown_with_editor2(html, "")
+}
+
+#[must_use]
+pub fn storage_body_to_markdown_with_editor2(html: &str, editor2: &str) -> String {
+    storage_body_to_markdown_with_include_mode(html, editor2, IncludeMacroMode::Inline)
+}
+
+#[must_use]
+pub fn storage_body_to_markdown_with_include_mode(
+    html: &str,
+    editor2: &str,
+    include_macro_mode: IncludeMacroMode,
+) -> String {
+    storage_body_to_markdown_with_context(html, editor2, "", include_macro_mode)
+}
+
+#[must_use]
+pub fn storage_body_to_markdown_with_context(
+    html: &str,
+    editor2: &str,
+    body_storage: &str,
+    include_macro_mode: IncludeMacroMode,
+) -> String {
+    let options = MarkdownOptions::new()
+        .include_links(true)
+        .include_images(true)
+        .preserve_tables(true)
+        .preserve_code(true)
+        .preserve_lists(true)
+        .preserve_blockquotes(true);
+
+    let html = normalize_html_unicode_whitespace(html);
+    let html = preprocess_confluence_emoticons(&html);
+    let html = preprocess_confluence_include_macros(&html, editor2, include_macro_mode);
+    let html = preprocess_confluence_plantuml(&html, editor2, body_storage);
+    let html = preprocess_confluence_alerts(&html, editor2);
+    let wrapped_html = format!("<div>{html}</div>");
+    html_to_markdown_with_options(&wrapped_html, &options)
+        .trim()
+        .to_string()
+}
+
+#[must_use]
+pub fn normalize_unicode_whitespace(text: &str) -> String {
+    text.chars()
+        .map(|ch| {
+            if ch.is_whitespace() && !matches!(ch, ' ' | '\n' | '\r' | '\t') {
+                ' '
+            } else {
+                ch
+            }
+        })
+        .collect()
+}
+
+fn normalize_html_unicode_whitespace(html: &str) -> String {
+    let html = normalize_unicode_whitespace(html)
+        .replace("&nbsp;", " ")
+        .replace("&#160;", " ")
+        .replace("&#xA0;", " ")
+        .replace("&#xa0;", " ");
+    move_inline_boundary_spaces(&html)
+}
+
+fn move_inline_boundary_spaces(html: &str) -> String {
+    const INLINE_SELECTOR: &str = "em, strong, code, i, b";
+
+    let document = Document::fragment(html);
+    let nodes = document.select(INLINE_SELECTOR).nodes().to_vec();
+    for node in nodes {
+        let Some(tag_name) = inline_whitespace_tag_name(&node) else {
+            continue;
+        };
+        let inner = node.inner_html().to_string();
+        let leading_spaces = inner.len() - inner.trim_start_matches(' ').len();
+        let without_trailing = inner.trim_end_matches(' ');
+        let trailing_spaces = inner.len() - without_trailing.len();
+        if leading_spaces == 0 && trailing_spaces == 0 {
+            continue;
+        }
+
+        let replacement = format!(
+            "{}<{tag_name}>{}</{tag_name}>{}",
+            " ".repeat(leading_spaces),
+            inner.trim_matches(' '),
+            " ".repeat(trailing_spaces)
+        );
+        node.replace_with_html(replacement);
+    }
+    document.inner_html().to_string()
+}
+
+fn inline_whitespace_tag_name(node: &dom_query::Node<'_>) -> Option<&'static str> {
+    ["em", "strong", "code", "i", "b"]
+        .into_iter()
+        .find(|tag_name| node.is(tag_name))
+}
+
 fn escape_yaml(value: &str) -> String {
     value.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+fn preprocess_confluence_plantuml(html: &str, editor2: &str, body_storage: &str) -> String {
+    let html = html.replace("<pre></pre>", "");
+    let document = Document::fragment(html);
+
+    for node in document.select("pre").nodes().to_vec() {
+        let text = node.text().to_string();
+        if text.trim().is_empty() || node.inner_html().trim().is_empty() {
+            node.replace_with_html("");
+            continue;
+        }
+        let language = if text.contains("@startuml") {
+            "plantuml".to_string()
+        } else {
+            node.attr("data-syntaxhighlighter-params")
+                .and_then(|params| syntaxhighlighter_brush(&params))
+                .unwrap_or_default()
+        };
+        node.replace_with_html(code_block_html(&language, &text));
+    }
+
+    let storage_sources = plantuml_storage_sources(body_storage);
+    let mut storage_index = 0;
+    for node in document
+        .select(r#"[data-macro-name="plantuml"]"#)
+        .nodes()
+        .to_vec()
+    {
+        let editor2_source = node
+            .attr("data-macro-id")
+            .and_then(|macro_id| plantuml_editor2_source(editor2, &macro_id));
+        let source = editor2_source.or_else(|| {
+            let source = storage_sources.get(storage_index).cloned();
+            storage_index += 1;
+            source
+        });
+
+        if let Some(source) = source {
+            node.replace_with_html(code_block_html("plantuml", &source));
+        } else {
+            node.replace_with_html(
+                "<p>&lt;!-- PlantUML diagram (source not found) --&gt;</p>".to_string(),
+            );
+        }
+    }
+
+    document.inner_html().to_string()
+}
+
+fn syntaxhighlighter_brush(params: &str) -> Option<String> {
+    let start = params.find("brush:")? + "brush:".len();
+    let end = params[start..]
+        .find(';')
+        .map_or(params.len(), |relative_end| start + relative_end);
+    let language = params[start..end].trim();
+    (!language.is_empty()).then(|| language.to_string())
+}
+
+fn code_block_html(language: &str, text: &str) -> String {
+    format!(
+        r#"<pre><code class="language-{}">{}</code></pre>"#,
+        escape_html(language),
+        escape_html(text)
+    )
+}
+
+fn plantuml_editor2_source(editor2: &str, macro_id: &str) -> Option<String> {
+    for block in structured_macro_blocks(editor2) {
+        let name = attr_value(block.opening_tag, "ac:name")
+            .or_else(|| attr_value(block.opening_tag, "name"))?;
+        if name != "plantuml" {
+            continue;
+        }
+        let block_macro_id = attr_value(block.opening_tag, "ac:macro-id")
+            .or_else(|| attr_value(block.opening_tag, "macro-id"))?;
+        if block_macro_id != macro_id {
+            continue;
+        }
+        let body = plain_text_body(block.body)?;
+        let value: serde_json::Value = serde_json::from_str(&body).ok()?;
+        return value
+            .get("umlDefinition")
+            .and_then(serde_json::Value::as_str)
+            .filter(|source| !source.is_empty())
+            .map(ToOwned::to_owned);
+    }
+    None
+}
+
+fn plantuml_storage_sources(body_storage: &str) -> Vec<String> {
+    structured_macro_blocks(body_storage)
+        .into_iter()
+        .filter(|block| {
+            attr_value(block.opening_tag, "ac:name")
+                .or_else(|| attr_value(block.opening_tag, "name"))
+                .is_some_and(|name| name == "plantuml")
+        })
+        .filter_map(|block| plain_text_body(block.body))
+        .filter(|source| !source.is_empty())
+        .collect()
+}
+
+fn plain_text_body(block: &str) -> Option<String> {
+    let start = block.find("<ac:plain-text-body")?;
+    let tag_end = block[start..].find('>')? + start + 1;
+    let end = block[tag_end..].find("</ac:plain-text-body>")? + tag_end;
+    let raw = block[tag_end..end].trim();
+    let raw = raw
+        .strip_prefix("<![CDATA[")
+        .and_then(|value| value.strip_suffix("]]>"))
+        .unwrap_or(raw);
+    Some(unescape_html(raw.trim()))
+}
+
+fn preprocess_confluence_include_macros(
+    html: &str,
+    editor2: &str,
+    include_macro_mode: IncludeMacroMode,
+) -> String {
+    const INCLUDE_SELECTOR: &str =
+        r#"[data-macro-name="include"], [data-macro-name="excerpt-include"]"#;
+
+    let document = Document::fragment(html);
+    let nodes = document.select(INCLUDE_SELECTOR).nodes().to_vec();
+    for node in nodes {
+        let macro_name = node
+            .attr("data-macro-name")
+            .map(|value| value.to_string())
+            .unwrap_or_default();
+        let target_title = node
+            .attr("data-macro-id")
+            .and_then(|macro_id| include_target_title(editor2, &macro_id));
+
+        if include_macro_mode == IncludeMacroMode::Transclusion
+            && let Some(target_title) = target_title
+        {
+            node.replace_with_html(format!("<p>![[{}]]</p>", escape_html(&target_title)));
+            continue;
+        }
+
+        if macro_name == "excerpt-include" {
+            node.replace_with_html(excerpt_include_body_html(&node));
+        } else {
+            node.replace_with_html(node.inner_html().to_string());
+        }
+    }
+    document.inner_html().to_string()
+}
+
+fn excerpt_include_body_html(node: &dom_query::Node<'_>) -> String {
+    let is_panel = node
+        .attr("class")
+        .is_some_and(|classes| classes.split_whitespace().any(|class| class == "panel"));
+    if is_panel {
+        let inner_html = node.inner_html().to_string();
+        let document = Document::fragment(inner_html);
+        if let Some(content) = document.select("div.panelContent").nodes().first() {
+            return content.inner_html().to_string();
+        }
+    }
+    node.inner_html().to_string()
+}
+
+fn preprocess_confluence_emoticons(html: &str) -> String {
+    let mut output = String::with_capacity(html.len());
+    let mut offset = 0;
+    while let Some(relative_start) = html[offset..].find("<img") {
+        let start = offset + relative_start;
+        let Some(relative_end) = html[start..].find('>') else {
+            break;
+        };
+        let end = start + relative_end + 1;
+        let tag = &html[start..end];
+        output.push_str(&html[offset..start]);
+        if let Some(emoticon) = emoticon_text_from_tag(tag) {
+            output.push_str("<span>");
+            output.push_str(&escape_html(&emoticon));
+            output.push_str("</span>");
+        } else {
+            output.push_str(tag);
+        }
+        offset = end;
+    }
+    output.push_str(&html[offset..]);
+    output
+}
+
+fn emoticon_text_from_tag(tag: &str) -> Option<String> {
+    let classes = attr_value(tag, "class")?;
+    if !classes.split_whitespace().any(|class| class == "emoticon") {
+        return None;
+    }
+
+    let emoji_id = attr_value(tag, "data-emoji-id").unwrap_or_default();
+    let fallback = attr_value(tag, "data-emoji-fallback").unwrap_or_default();
+    if !fallback.is_empty() && !fallback.starts_with(':') {
+        return Some(fallback);
+    }
+    if !emoji_id.is_empty() {
+        if let Some(decoded) = decode_emoji_id(&emoji_id) {
+            return Some(decoded);
+        }
+        if let Some(atlassian) = atlassian_emoticon(&emoji_id) {
+            return Some(atlassian.to_string());
+        }
+    }
+    attr_value(tag, "data-emoji-shortname")
+        .filter(|value| !value.is_empty())
+        .or_else(|| (!fallback.is_empty()).then_some(fallback))
+        .or_else(|| attr_value(tag, "alt").filter(|value| !value.is_empty()))
+}
+
+fn decode_emoji_id(emoji_id: &str) -> Option<String> {
+    let mut emoji = String::new();
+    for codepoint in emoji_id.split('-') {
+        let value = u32::from_str_radix(codepoint, 16).ok()?;
+        emoji.push(char::from_u32(value)?);
+    }
+    Some(emoji)
+}
+
+fn atlassian_emoticon(emoji_id: &str) -> Option<&'static str> {
+    match emoji_id {
+        "atlassian-check_mark" => Some("\u{2705}"),
+        "atlassian-cross_mark" => Some("\u{274c}"),
+        "atlassian-yes" => Some("\u{1f44d}"),
+        "atlassian-no" => Some("\u{1f44e}"),
+        "atlassian-information" => Some("\u{2139}\u{fe0f}"),
+        "atlassian-warning" => Some("\u{26a0}\u{fe0f}"),
+        "atlassian-forbidden" => Some("\u{1f6ab}"),
+        "atlassian-plus" => Some("\u{2795}"),
+        "atlassian-minus" => Some("\u{2796}"),
+        "atlassian-question" => Some("\u{2753}"),
+        "atlassian-exclamation" => Some("\u{2757}"),
+        "atlassian-light_on" | "atlassian-light_off" => Some("\u{1f4a1}"),
+        "atlassian-star_yellow" => Some("\u{2b50}"),
+        "atlassian-blue_star" => Some("\u{1f535}"),
+        "atlassian-smile" => Some("\u{1f60a}"),
+        "atlassian-sad" => Some("\u{1f61e}"),
+        "atlassian-tongue" => Some("\u{1f61b}"),
+        "atlassian-biggrin" => Some("\u{1f601}"),
+        "atlassian-wink" => Some("\u{1f609}"),
+        _ => None,
+    }
+}
+
+fn preprocess_confluence_alerts(html: &str, editor2: &str) -> String {
+    const ALERT_SELECTOR: &str = r#"div[data-macro-name="panel"], div[data-macro-name="info"], div[data-macro-name="note"], div[data-macro-name="tip"], div[data-macro-name="warning"]"#;
+
+    let document = Document::fragment(html);
+    let panel_icons = panel_icon_map(editor2);
+    let nodes = document.select(ALERT_SELECTOR).nodes().to_vec();
+    for node in nodes {
+        let Some(macro_name) = node.attr("data-macro-name") else {
+            continue;
+        };
+        let alert_type = alert_type(&macro_name);
+        let macro_id = node.attr("data-macro-id").map(|value| value.to_string());
+        let custom_emoji = macro_id
+            .as_deref()
+            .and_then(|id| panel_icons.iter().find(|(key, _)| key == id))
+            .map(|(_, value)| value.as_str());
+        let emoji = custom_emoji.unwrap_or_else(|| alert_emoji(alert_type));
+
+        if is_inside_table_cell(&node) {
+            let text = node.formatted_text();
+            node.replace_with_html(format!(
+                "<span>{} {}</span>",
+                escape_html(emoji),
+                escape_html(text.trim())
+            ));
+        } else {
+            node.replace_with_html(format!(
+                "<blockquote><p>[!{alert_type}]</p>{}</blockquote>",
+                node.inner_html()
+            ));
+        }
+    }
+    document.inner_html().to_string()
+}
+
+fn is_inside_table_cell(node: &dom_query::Node<'_>) -> bool {
+    node.ancestors(None)
+        .iter()
+        .any(|ancestor| ancestor.is("td") || ancestor.is("th"))
+}
+
+fn alert_type(macro_name: &str) -> &'static str {
+    match macro_name {
+        "info" => "IMPORTANT",
+        "tip" => "TIP",
+        "note" => "WARNING",
+        "warning" => "CAUTION",
+        _ => "NOTE",
+    }
+}
+
+fn alert_emoji(alert_type: &str) -> &'static str {
+    match alert_type {
+        "TIP" => "\u{1f4a1}",
+        "IMPORTANT" => "\u{2757}",
+        "WARNING" => "\u{26a0}\u{fe0f}",
+        "CAUTION" => "\u{1f6d1}",
+        _ => "\u{1f4dd}",
+    }
+}
+
+fn panel_icon_map(editor2: &str) -> Vec<(String, String)> {
+    let mut icons = Vec::new();
+    for block in structured_macro_blocks(editor2) {
+        let Some(name) = attr_value(block.opening_tag, "ac:name") else {
+            continue;
+        };
+        if !matches!(name.as_str(), "panel" | "info" | "note" | "tip" | "warning") {
+            continue;
+        }
+        let Some(macro_id) = attr_value(block.opening_tag, "ac:macro-id") else {
+            continue;
+        };
+        if let Some(emoji) = panel_emoji(block.body) {
+            icons.push((macro_id, emoji));
+        }
+    }
+    icons
+}
+
+struct StructuredMacroBlock<'a> {
+    opening_tag: &'a str,
+    body: &'a str,
+}
+
+fn structured_macro_blocks(editor2: &str) -> Vec<StructuredMacroBlock<'_>> {
+    let mut blocks = Vec::new();
+    let mut offset = 0;
+    while let Some(relative_start) = editor2[offset..].find("<ac:structured-macro") {
+        let start = offset + relative_start;
+        let Some(relative_tag_end) = editor2[start..].find('>') else {
+            break;
+        };
+        let tag_end = start + relative_tag_end + 1;
+        let Some(relative_end) = editor2[tag_end..].find("</ac:structured-macro>") else {
+            break;
+        };
+        let end = tag_end + relative_end + "</ac:structured-macro>".len();
+        blocks.push(StructuredMacroBlock {
+            opening_tag: &editor2[start..tag_end],
+            body: &editor2[start..end],
+        });
+        offset = end;
+    }
+    blocks
+}
+
+fn include_target_title(editor2: &str, macro_id: &str) -> Option<String> {
+    for block in structured_macro_blocks(editor2) {
+        let name = attr_value(block.opening_tag, "ac:name")
+            .or_else(|| attr_value(block.opening_tag, "name"))?;
+        if !matches!(name.as_str(), "include" | "excerpt-include") {
+            continue;
+        }
+        let block_macro_id = attr_value(block.opening_tag, "ac:macro-id")
+            .or_else(|| attr_value(block.opening_tag, "macro-id"))?;
+        if block_macro_id != macro_id {
+            continue;
+        }
+        return attr_value(block.body, "ri:content-title")
+            .or_else(|| attr_value(block.body, "content-title"))
+            .filter(|title| !title.is_empty());
+    }
+    None
+}
+
+fn panel_emoji(block: &str) -> Option<String> {
+    parameter_text(block, "panelIconText")
+        .filter(|text| !text.is_empty())
+        .or_else(|| {
+            parameter_text(block, "panelIconId").and_then(|icon_id| {
+                let mut emoji = String::new();
+                for codepoint in icon_id.split('-') {
+                    let value = u32::from_str_radix(codepoint, 16).ok()?;
+                    emoji.push(char::from_u32(value)?);
+                }
+                Some(emoji)
+            })
+        })
+}
+
+fn parameter_text(block: &str, name: &str) -> Option<String> {
+    let needle = format!(r#"<ac:parameter ac:name="{name}">"#);
+    let start = block.find(&needle)? + needle.len();
+    let end = block[start..].find("</ac:parameter>")? + start;
+    Some(unescape_html(block[start..end].trim()))
+}
+
+fn attr_value(tag: &str, name: &str) -> Option<String> {
+    for quote in ['"', '\''] {
+        let needle = format!("{name}={quote}");
+        if let Some(start) = tag.find(&needle) {
+            let value_start = start + needle.len();
+            let value_end = tag[value_start..].find(quote)? + value_start;
+            return Some(unescape_html(&tag[value_start..value_end]));
+        }
+    }
+    None
+}
+
+fn escape_html(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn unescape_html(value: &str) -> String {
+    value
+        .replace("&quot;", "\"")
+        .replace("&#34;", "\"")
+        .replace("&apos;", "'")
+        .replace("&#39;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
 }
 
 #[cfg(test)]
 mod tests {
     use crate::confluence::Page;
 
-    use super::page_to_markdown;
+    use super::{IncludeMacroMode, page_to_markdown, storage_body_to_markdown};
 
     #[test]
     fn converts_basic_page() {
@@ -60,6 +588,8 @@ mod tests {
             title: "Title".to_string(),
             space_key: "DOC".to_string(),
             html: "<p>Hello <strong>world</strong></p>".to_string(),
+            body_storage: String::new(),
+            editor2: String::new(),
             base_url: "https://example.test".to_string(),
             web_url: None,
             version: Some(2),
@@ -71,5 +601,56 @@ mod tests {
         assert!(markdown.contains("# Title"));
         assert!(markdown.contains("Hello **world**"));
         assert!(markdown.contains("confluence_page_id"));
+    }
+
+    #[test]
+    fn converts_alert_macro_before_markdown_rendering() {
+        let markdown = storage_body_to_markdown(r#"<div data-macro-name="tip"><p>hint</p></div>"#);
+
+        assert!(markdown.contains("> [!TIP]"));
+        assert!(markdown.contains("hint"));
+    }
+
+    #[test]
+    fn converts_include_macro_to_transclusion_when_target_resolves() {
+        let editor2 = concat!(
+            r#"<ac:structured-macro ac:name="include" ac:macro-id="macro-include-1">"#,
+            r#"<ac:parameter ac:name=""><ac:link>"#,
+            r#"<ri:page ri:content-title="Shared Reference Page" />"#,
+            r#"</ac:link></ac:parameter></ac:structured-macro>"#
+        );
+        let markdown = super::storage_body_to_markdown_with_include_mode(
+            r#"<div data-macro-name="include" data-macro-id="macro-include-1"><p>fallback inline text</p></div>"#,
+            editor2,
+            IncludeMacroMode::Transclusion,
+        );
+
+        assert_eq!(markdown, "![[Shared Reference Page]]");
+    }
+
+    #[test]
+    fn page_conversion_uses_storage_context_for_plantuml_macros() {
+        let page = Page {
+            id: "123".to_string(),
+            title: "Title".to_string(),
+            space_key: "DOC".to_string(),
+            html: r#"<span data-macro-name="plantuml"></span>"#.to_string(),
+            body_storage: concat!(
+                r#"<ac:structured-macro ac:name="plantuml"><ac:plain-text-body>"#,
+                "<![CDATA[@startuml\nAlice -> Bob: Hello\n@enduml]]>",
+                r#"</ac:plain-text-body></ac:structured-macro>"#
+            )
+            .to_string(),
+            editor2: String::new(),
+            base_url: "https://example.test".to_string(),
+            web_url: None,
+            version: None,
+            ancestors: Vec::new(),
+        };
+
+        let markdown = page_to_markdown(&page, false);
+
+        assert!(markdown.contains("```plantuml"));
+        assert!(markdown.contains("Alice -> Bob: Hello"));
     }
 }

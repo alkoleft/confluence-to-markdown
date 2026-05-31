@@ -129,6 +129,8 @@ mod tests {
             title: "A/B: Page".to_string(),
             space_key: "DOC".to_string(),
             html: String::new(),
+            body_storage: String::new(),
+            editor2: String::new(),
             base_url: "https://example.test".to_string(),
             web_url: None,
             version: None,

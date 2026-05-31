@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use directories::ProjectDirs;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use url::Url;
 
@@ -14,6 +14,7 @@ pub struct CliOverrides {
     pub username: Option<String>,
     pub api_token: Option<String>,
     pub pat: Option<String>,
+    pub session_login: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -33,26 +34,42 @@ impl AppConfig {
         if let Some(path) = &overrides.output_path {
             config.export.output_path.clone_from(path);
         }
-        if overrides.username.is_some() || overrides.api_token.is_some() || overrides.pat.is_some()
+        if overrides.username.is_some()
+            || overrides.api_token.is_some()
+            || overrides.pat.is_some()
+            || overrides.session_login.is_some()
         {
-            config.auth.default_confluence = Some(ApiDetails {
-                username: overrides.username.clone().unwrap_or_default(),
-                api_token: overrides.api_token.clone().unwrap_or_default(),
-                pat: overrides.pat.clone().unwrap_or_default(),
-            });
+            let mut details = config.auth.default_confluence.clone().unwrap_or_default();
+            if let Some(username) = &overrides.username {
+                details.username.clone_from(username);
+            }
+            if let Some(api_token) = &overrides.api_token {
+                details.api_token.clone_from(api_token);
+            }
+            if let Some(pat) = &overrides.pat {
+                details.pat.clone_from(pat);
+            }
+            if let Some(session_login) = overrides.session_login {
+                details.session_login = session_login;
+            }
+            config.auth.default_confluence = Some(details);
         }
         config
     }
 
-    #[must_use]
-    pub fn with_env_overrides(&self) -> Self {
+    /// Apply supported `CME_` environment overrides without mutating stored configuration.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when an environment value cannot be parsed as the target type.
+    pub fn with_env_overrides(&self) -> Result<Self> {
         self.with_env_vars(|key| std::env::var(key).ok())
     }
 
-    fn with_env_vars(&self, get: impl Fn(&str) -> Option<String>) -> Self {
+    fn with_env_vars(&self, get: impl Fn(&str) -> Option<String>) -> Result<Self> {
         let mut config = self.clone();
-        apply_env_vars(&mut config, get);
-        config
+        apply_env_vars(&mut config, get)?;
+        Ok(config)
     }
 
     /// Read a configuration value by dotted key.
@@ -66,9 +83,21 @@ impl AppConfig {
             .cloned()
             .with_context(|| format!("configuration key '{key}' not found; try `ctm config list`"))
     }
+
+    /// Serialize configuration for display with credential values redacted.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the configuration cannot be serialized.
+    pub fn redacted_value(&self) -> Result<Value> {
+        let mut value = serde_json::to_value(self)?;
+        redact(&mut value);
+        Ok(value)
+    }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Clone, Debug, Serialize)]
 pub struct ExportConfig {
     #[serde(default)]
     pub output_path: PathBuf,
@@ -76,6 +105,36 @@ pub struct ExportConfig {
     pub page_path: String,
     #[serde(default = "default_true")]
     pub include_document_title: bool,
+    #[serde(default = "default_log_level")]
+    pub log_level: String,
+    #[serde(default = "default_true")]
+    pub skip_unchanged: bool,
+    #[serde(default)]
+    pub save_log_to_file: bool,
+    #[serde(default = "default_attachments_export")]
+    pub attachments_export: String,
+    #[serde(default = "default_comments_export")]
+    pub comments_export: String,
+    #[serde(default = "default_confluence_url_in_frontmatter")]
+    pub confluence_url_in_frontmatter: String,
+    #[serde(default)]
+    pub page_metadata_in_frontmatter: bool,
+    #[serde(default = "default_filename_length")]
+    pub filename_length: u64,
+    #[serde(default = "default_link_href")]
+    pub page_href: String,
+    #[serde(default = "default_link_href")]
+    pub attachment_href: String,
+    #[serde(default = "default_true")]
+    pub cleanup_stale: bool,
+    #[serde(default = "default_true")]
+    pub enable_jira_enrichment: bool,
+    #[serde(default = "default_lockfile_name")]
+    pub lockfile_name: String,
+    #[serde(default = "default_existence_check_batch_size")]
+    pub existence_check_batch_size: u64,
+    #[serde(default = "default_attachment_path")]
+    pub attachment_path: String,
 }
 
 impl Default for ExportConfig {
@@ -84,6 +143,100 @@ impl Default for ExportConfig {
             output_path: PathBuf::from("."),
             page_path: default_page_path(),
             include_document_title: true,
+            log_level: default_log_level(),
+            skip_unchanged: true,
+            save_log_to_file: false,
+            attachments_export: default_attachments_export(),
+            comments_export: default_comments_export(),
+            confluence_url_in_frontmatter: default_confluence_url_in_frontmatter(),
+            page_metadata_in_frontmatter: false,
+            filename_length: default_filename_length(),
+            page_href: default_link_href(),
+            attachment_href: default_link_href(),
+            cleanup_stale: true,
+            enable_jira_enrichment: true,
+            lockfile_name: default_lockfile_name(),
+            existence_check_batch_size: default_existence_check_batch_size(),
+            attachment_path: default_attachment_path(),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ExportConfig {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = RawExportConfig::deserialize(deserializer)?;
+        Ok(raw.into_config())
+    }
+}
+
+#[derive(Default, Deserialize)]
+struct RawExportConfig {
+    output_path: Option<PathBuf>,
+    page_path: Option<String>,
+    include_document_title: Option<bool>,
+    log_level: Option<String>,
+    skip_unchanged: Option<bool>,
+    save_log_to_file: Option<bool>,
+    attachments_export: Option<String>,
+    attachment_export_all: Option<bool>,
+    comments_export: Option<String>,
+    inline_comments: Option<bool>,
+    confluence_url_in_frontmatter: Option<String>,
+    page_metadata_in_frontmatter: Option<bool>,
+    filename_length: Option<u64>,
+    page_href: Option<String>,
+    attachment_href: Option<String>,
+    cleanup_stale: Option<bool>,
+    enable_jira_enrichment: Option<bool>,
+    lockfile_name: Option<String>,
+    existence_check_batch_size: Option<u64>,
+    attachment_path: Option<String>,
+}
+
+impl RawExportConfig {
+    fn into_config(self) -> ExportConfig {
+        let attachments_export =
+            self.attachments_export
+                .unwrap_or_else(|| match self.attachment_export_all {
+                    Some(true) => "all".to_string(),
+                    Some(false) | None => default_attachments_export(),
+                });
+        let comments_export = self
+            .comments_export
+            .unwrap_or_else(|| match self.inline_comments {
+                Some(true) => "inline".to_string(),
+                Some(false) | None => default_comments_export(),
+            });
+        let attachment_path = normalize_attachment_path(
+            &self.attachment_path.unwrap_or_else(default_attachment_path),
+        );
+
+        ExportConfig {
+            output_path: self.output_path.unwrap_or_else(|| PathBuf::from(".")),
+            page_path: self.page_path.unwrap_or_else(default_page_path),
+            include_document_title: self.include_document_title.unwrap_or(true),
+            log_level: self.log_level.unwrap_or_else(default_log_level),
+            skip_unchanged: self.skip_unchanged.unwrap_or(true),
+            save_log_to_file: self.save_log_to_file.unwrap_or(false),
+            attachments_export,
+            comments_export,
+            confluence_url_in_frontmatter: self
+                .confluence_url_in_frontmatter
+                .unwrap_or_else(default_confluence_url_in_frontmatter),
+            page_metadata_in_frontmatter: self.page_metadata_in_frontmatter.unwrap_or(false),
+            filename_length: self.filename_length.unwrap_or_else(default_filename_length),
+            page_href: self.page_href.unwrap_or_else(default_link_href),
+            attachment_href: self.attachment_href.unwrap_or_else(default_link_href),
+            cleanup_stale: self.cleanup_stale.unwrap_or(true),
+            enable_jira_enrichment: self.enable_jira_enrichment.unwrap_or(true),
+            lockfile_name: self.lockfile_name.unwrap_or_else(default_lockfile_name),
+            existence_check_batch_size: self
+                .existence_check_batch_size
+                .unwrap_or_else(default_existence_check_batch_size),
+            attachment_path,
         }
     }
 }
@@ -94,6 +247,14 @@ pub struct ConnectionConfig {
     pub verify_ssl: bool,
     #[serde(default = "default_timeout")]
     pub timeout: u64,
+    #[serde(default = "default_max_workers")]
+    pub max_workers: u64,
+    #[serde(default = "default_true")]
+    pub use_v2_api: bool,
+    #[serde(default = "default_true")]
+    pub backoff_and_retry: bool,
+    #[serde(default = "default_max_backoff_seconds")]
+    pub max_backoff_seconds: u64,
 }
 
 impl Default for ConnectionConfig {
@@ -101,6 +262,10 @@ impl Default for ConnectionConfig {
         Self {
             verify_ssl: true,
             timeout: default_timeout(),
+            max_workers: default_max_workers(),
+            use_v2_api: true,
+            backoff_and_retry: true,
+            max_backoff_seconds: default_max_backoff_seconds(),
         }
     }
 }
@@ -121,12 +286,17 @@ pub struct ApiDetails {
     pub api_token: String,
     #[serde(default)]
     pub pat: String,
+    #[serde(default)]
+    pub session_login: bool,
 }
 
 impl ApiDetails {
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.username.is_empty() && self.api_token.is_empty() && self.pat.is_empty()
+        self.username.is_empty()
+            && self.api_token.is_empty()
+            && self.pat.is_empty()
+            && !self.session_login
     }
 }
 
@@ -148,8 +318,11 @@ impl ConfigStore {
         let config = if path.exists() {
             let text = fs::read_to_string(&path)
                 .with_context(|| format!("failed to read config {}", path.display()))?;
-            serde_json::from_str(&text)
-                .with_context(|| format!("failed to parse config {}", path.display()))?
+            if text.trim().is_empty() {
+                AppConfig::default()
+            } else {
+                serde_json::from_str(&text).unwrap_or_default()
+            }
         } else {
             AppConfig::default()
         };
@@ -227,11 +400,55 @@ impl ConfigStore {
             "export.include_document_title" => {
                 self.config.export.include_document_title = as_bool(value, key)?;
             }
+            "export.log_level" => {
+                self.config.export.log_level = validate_log_level(&as_string(value, key)?)?;
+            }
+            "export.skip_unchanged" => self.config.export.skip_unchanged = as_bool(value, key)?,
+            "export.save_log_to_file" => {
+                self.config.export.save_log_to_file = as_bool(value, key)?;
+            }
+            "export.attachments_export" => {
+                self.config.export.attachments_export = as_string(value, key)?;
+            }
+            "export.comments_export" => self.config.export.comments_export = as_string(value, key)?,
+            "export.confluence_url_in_frontmatter" => {
+                self.config.export.confluence_url_in_frontmatter = as_string(value, key)?;
+            }
+            "export.page_metadata_in_frontmatter" => {
+                self.config.export.page_metadata_in_frontmatter = as_bool(value, key)?;
+            }
+            "export.filename_length" => self.config.export.filename_length = as_u64(value, key)?,
+            "export.page_href" => self.config.export.page_href = as_string(value, key)?,
+            "export.attachment_href" => self.config.export.attachment_href = as_string(value, key)?,
+            "export.cleanup_stale" => self.config.export.cleanup_stale = as_bool(value, key)?,
+            "export.enable_jira_enrichment" => {
+                self.config.export.enable_jira_enrichment = as_bool(value, key)?;
+            }
+            "export.lockfile_name" => self.config.export.lockfile_name = as_string(value, key)?,
+            "export.existence_check_batch_size" => {
+                self.config.export.existence_check_batch_size = as_u64(value, key)?;
+            }
+            "export.attachment_path" => {
+                self.config.export.attachment_path =
+                    normalize_attachment_path(&as_string(value, key)?);
+            }
             "connection_config.verify_ssl" => {
                 self.config.connection_config.verify_ssl = as_bool(value, key)?;
             }
             "connection_config.timeout" => {
                 self.config.connection_config.timeout = as_u64(value, key)?;
+            }
+            "connection_config.max_workers" => {
+                self.config.connection_config.max_workers = as_u64(value, key)?;
+            }
+            "connection_config.use_v2_api" => {
+                self.config.connection_config.use_v2_api = as_bool(value, key)?;
+            }
+            "connection_config.backoff_and_retry" => {
+                self.config.connection_config.backoff_and_retry = as_bool(value, key)?;
+            }
+            "connection_config.max_backoff_seconds" => {
+                self.config.connection_config.max_backoff_seconds = as_u64(value, key)?;
             }
             key if key.starts_with("auth.confluence.") => {
                 set_auth_key(&mut self.config.auth, key, value)?;
@@ -279,11 +496,20 @@ pub fn credential_for<'a>(auth: &'a AuthConfig, base_url: &str) -> Option<&'a Ap
             .as_ref()
             .filter(|details| !details.is_empty());
     };
+    let base_gateway_id = confluence_gateway_id(&base);
 
     for (key, details) in &auth.confluence {
         if let Ok(url) = Url::parse(key) {
+            let stored_gateway_id = confluence_gateway_id(&url);
+            if (base_gateway_id.is_some() || stored_gateway_id.is_some())
+                && base_gateway_id != stored_gateway_id
+            {
+                continue;
+            }
             if url.host_str() == base.host_str()
+                && url.scheme() == base.scheme()
                 && url.port_or_known_default() == base.port_or_known_default()
+                && stored_path_matches_lookup(&url, &base)
             {
                 return Some(details);
             }
@@ -295,16 +521,43 @@ pub fn credential_for<'a>(auth: &'a AuthConfig, base_url: &str) -> Option<&'a Ap
         .filter(|details| !details.is_empty())
 }
 
+fn confluence_gateway_id(url: &Url) -> Option<String> {
+    let segments = url
+        .path_segments()
+        .map(|parts| parts.map(str::to_string).collect::<Vec<_>>())
+        .unwrap_or_default();
+
+    (segments.len() >= 3 && segments[0] == "ex" && segments[1] == "confluence")
+        .then(|| segments[2].clone())
+}
+
+fn stored_path_matches_lookup(stored: &Url, lookup: &Url) -> bool {
+    let stored_path = normalize_url_path(stored.path());
+    if stored_path.is_empty() {
+        return true;
+    }
+    let lookup_path = normalize_url_path(lookup.path());
+    lookup_path == stored_path
+        || lookup_path
+            .strip_prefix(&stored_path)
+            .is_some_and(|suffix| suffix.starts_with('/'))
+}
+
+fn normalize_url_path(path: &str) -> String {
+    path.trim_matches('/').to_string()
+}
+
 fn set_auth_key(auth: &mut AuthConfig, key: &str, value: Value) -> Result<()> {
     let remainder = key.trim_start_matches("auth.confluence.");
     let (url, field) = remainder.rsplit_once('.').with_context(
-        || "auth keys must look like auth.confluence.<base-url>.username/api_token/pat",
+                || "auth keys must look like auth.confluence.<base-url>.username/api_token/password/pat/session_login",
     )?;
     let entry = auth.confluence.entry(url.to_string()).or_default();
     match field {
         "username" => entry.username = as_string(value, key)?,
-        "api_token" => entry.api_token = as_string(value, key)?,
+        "api_token" | "password" => entry.api_token = as_string(value, key)?,
         "pat" => entry.pat = as_string(value, key)?,
+        "session_login" => entry.session_login = as_bool(value, key)?,
         other => anyhow::bail!("unsupported auth field '{other}'"),
     }
     Ok(())
@@ -322,31 +575,168 @@ fn config_path(path: Option<&Path>) -> Result<PathBuf> {
     Ok(dirs.config_dir().join("app_data.json"))
 }
 
-fn apply_env_vars(config: &mut AppConfig, get: impl Fn(&str) -> Option<String>) {
-    if let Some(value) = get("CME_EXPORT__OUTPUT_PATH") {
-        config.export.output_path = PathBuf::from(value);
-    }
-    if let Some(value) = get("CME_CONNECTION_CONFIG__VERIFY_SSL") {
-        if let Some(parsed) = parse_bool(&value) {
-            config.connection_config.verify_ssl = parsed;
-        }
-    }
-    if let Some(value) = get("CME_CONNECTION_CONFIG__TIMEOUT") {
-        if let Ok(parsed) = value.parse() {
-            config.connection_config.timeout = parsed;
-        }
-    }
+fn apply_env_vars(config: &mut AppConfig, get: impl Fn(&str) -> Option<String>) -> Result<()> {
+    apply_export_env_vars(&mut config.export, &get)?;
+    apply_connection_env_vars(&mut config.connection_config, &get)?;
+    apply_auth_env_vars(&mut config.auth, get)?;
+    Ok(())
+}
 
-    let username = get("CME_AUTH__CONFLUENCE__USERNAME");
-    let api_token = get("CME_AUTH__CONFLUENCE__API_TOKEN");
-    let pat = get("CME_AUTH__CONFLUENCE__PAT");
-    if username.is_some() || api_token.is_some() || pat.is_some() {
-        config.auth.default_confluence = Some(ApiDetails {
-            username: username.unwrap_or_default(),
-            api_token: api_token.unwrap_or_default(),
-            pat: pat.unwrap_or_default(),
-        });
+fn apply_export_env_vars(
+    export: &mut ExportConfig,
+    get: impl Fn(&str) -> Option<String>,
+) -> Result<()> {
+    if let Some(value) = get("CME_EXPORT__OUTPUT_PATH") {
+        export.output_path = PathBuf::from(value);
     }
+    if let Some(value) = get("CME_EXPORT__LOG_LEVEL") {
+        export.log_level = validate_log_level(&value)?;
+    } else {
+        export.log_level = validate_log_level(&export.log_level)?;
+    }
+    apply_bool_env(
+        &mut export.skip_unchanged,
+        "CME_EXPORT__SKIP_UNCHANGED",
+        &get,
+    )?;
+    apply_bool_env(
+        &mut export.save_log_to_file,
+        "CME_EXPORT__SAVE_LOG_TO_FILE",
+        &get,
+    )?;
+    apply_string_env(
+        &mut export.attachments_export,
+        "CME_EXPORT__ATTACHMENTS_EXPORT",
+        &get,
+    );
+    apply_string_env(
+        &mut export.comments_export,
+        "CME_EXPORT__COMMENTS_EXPORT",
+        &get,
+    );
+    apply_string_env(
+        &mut export.confluence_url_in_frontmatter,
+        "CME_EXPORT__CONFLUENCE_URL_IN_FRONTMATTER",
+        &get,
+    );
+    apply_bool_env(
+        &mut export.page_metadata_in_frontmatter,
+        "CME_EXPORT__PAGE_METADATA_IN_FRONTMATTER",
+        &get,
+    )?;
+    apply_u64_env(
+        &mut export.filename_length,
+        "CME_EXPORT__FILENAME_LENGTH",
+        &get,
+    )?;
+    apply_string_env(&mut export.page_href, "CME_EXPORT__PAGE_HREF", &get);
+    apply_string_env(
+        &mut export.attachment_href,
+        "CME_EXPORT__ATTACHMENT_HREF",
+        &get,
+    );
+    apply_bool_env(&mut export.cleanup_stale, "CME_EXPORT__CLEANUP_STALE", &get)?;
+    apply_bool_env(
+        &mut export.enable_jira_enrichment,
+        "CME_EXPORT__ENABLE_JIRA_ENRICHMENT",
+        &get,
+    )?;
+    apply_string_env(&mut export.lockfile_name, "CME_EXPORT__LOCKFILE_NAME", &get);
+    apply_u64_env(
+        &mut export.existence_check_batch_size,
+        "CME_EXPORT__EXISTENCE_CHECK_BATCH_SIZE",
+        &get,
+    )?;
+    if let Some(value) = get("CME_EXPORT__ATTACHMENT_PATH") {
+        export.attachment_path = normalize_attachment_path(&value);
+    }
+    Ok(())
+}
+
+fn apply_connection_env_vars(
+    connection: &mut ConnectionConfig,
+    get: impl Fn(&str) -> Option<String>,
+) -> Result<()> {
+    if let Some(value) = get("CME_CONNECTION_CONFIG__VERIFY_SSL") {
+        connection.verify_ssl = parse_bool_env("CME_CONNECTION_CONFIG__VERIFY_SSL", &value)?;
+    }
+    apply_u64_env(
+        &mut connection.timeout,
+        "CME_CONNECTION_CONFIG__TIMEOUT",
+        &get,
+    )?;
+    apply_u64_env(
+        &mut connection.max_workers,
+        "CME_CONNECTION_CONFIG__MAX_WORKERS",
+        &get,
+    )?;
+    apply_bool_env(
+        &mut connection.use_v2_api,
+        "CME_CONNECTION_CONFIG__USE_V2_API",
+        &get,
+    )?;
+    apply_bool_env(
+        &mut connection.backoff_and_retry,
+        "CME_CONNECTION_CONFIG__BACKOFF_AND_RETRY",
+        &get,
+    )?;
+    apply_u64_env(
+        &mut connection.max_backoff_seconds,
+        "CME_CONNECTION_CONFIG__MAX_BACKOFF_SECONDS",
+        &get,
+    )?;
+    Ok(())
+}
+
+fn apply_auth_env_vars(auth: &mut AuthConfig, get: impl Fn(&str) -> Option<String>) -> Result<()> {
+    let username = get("CME_AUTH__CONFLUENCE__USERNAME");
+    let api_token =
+        get("CME_AUTH__CONFLUENCE__API_TOKEN").or_else(|| get("CME_AUTH__CONFLUENCE__PASSWORD"));
+    let pat = get("CME_AUTH__CONFLUENCE__PAT");
+    let session_login = get("CME_AUTH__CONFLUENCE__SESSION_LOGIN");
+    if username.is_some() || api_token.is_some() || pat.is_some() || session_login.is_some() {
+        let mut details = auth.default_confluence.clone().unwrap_or_default();
+        if let Some(username) = username {
+            details.username = username;
+        }
+        if let Some(api_token) = api_token {
+            details.api_token = api_token;
+        }
+        if let Some(pat) = pat {
+            details.pat = pat;
+        }
+        if let Some(value) = session_login {
+            details.session_login = parse_bool_env("CME_AUTH__CONFLUENCE__SESSION_LOGIN", &value)?;
+        }
+        auth.default_confluence = Some(details);
+    }
+    Ok(())
+}
+
+fn apply_string_env(target: &mut String, key: &str, get: impl Fn(&str) -> Option<String>) {
+    if let Some(value) = get(key) {
+        *target = value;
+    }
+}
+
+fn apply_bool_env(
+    target: &mut bool,
+    key: &str,
+    get: impl Fn(&str) -> Option<String>,
+) -> Result<()> {
+    if let Some(value) = get(key) {
+        *target = parse_bool_env(key, &value)?;
+    }
+    Ok(())
+}
+
+fn apply_u64_env(target: &mut u64, key: &str, get: impl Fn(&str) -> Option<String>) -> Result<()> {
+    if let Some(value) = get(key) {
+        *target = value
+            .parse()
+            .with_context(|| format!("environment variable {key} expects a positive integer"))?;
+    }
+    Ok(())
 }
 
 fn parse_value(raw: &str) -> Value {
@@ -397,6 +787,20 @@ fn parse_bool(value: &str) -> Option<bool> {
     }
 }
 
+fn parse_bool_env(key: &str, value: &str) -> Result<bool> {
+    parse_bool(value).with_context(|| format!("environment variable {key} expects a boolean"))
+}
+
+fn validate_log_level(value: &str) -> Result<String> {
+    let upper = value.to_ascii_uppercase();
+    match upper.as_str() {
+        "TRACE" | "DEBUG" | "INFO" | "WARNING" | "WARN" | "ERROR" => Ok(upper),
+        _ => {
+            anyhow::bail!("environment variable CME_EXPORT__LOG_LEVEL has invalid value '{value}'")
+        }
+    }
+}
+
 fn redact(value: &mut Value) {
     match value {
         Value::Object(map) => {
@@ -421,12 +825,67 @@ fn default_page_path() -> String {
     "{space_key}/{page_title}.md".to_string()
 }
 
+fn default_log_level() -> String {
+    "INFO".to_string()
+}
+
+fn default_attachments_export() -> String {
+    "referenced".to_string()
+}
+
+fn default_comments_export() -> String {
+    "none".to_string()
+}
+
+fn default_confluence_url_in_frontmatter() -> String {
+    "none".to_string()
+}
+
+const fn default_filename_length() -> u64 {
+    255
+}
+
+fn default_link_href() -> String {
+    "relative".to_string()
+}
+
+fn default_lockfile_name() -> String {
+    ".confluence-markdown-exporter.lock".to_string()
+}
+
+const fn default_existence_check_batch_size() -> u64 {
+    100
+}
+
+fn default_attachment_path() -> String {
+    "{space_name}/attachments/{attachment_file_id}{attachment_extension}".to_string()
+}
+
+fn normalize_attachment_path(path: &str) -> String {
+    if path.contains("{attachment_title}") && !path.contains("{attachment_extension}") {
+        path.replace(
+            "{attachment_title}",
+            "{attachment_title}{attachment_extension}",
+        )
+    } else {
+        path.to_string()
+    }
+}
+
 const fn default_true() -> bool {
     true
 }
 
 const fn default_timeout() -> u64 {
     30
+}
+
+const fn default_max_workers() -> u64 {
+    5
+}
+
+const fn default_max_backoff_seconds() -> u64 {
+    60
 }
 
 #[cfg(test)]
@@ -448,6 +907,7 @@ mod tests {
                     username: "file-user".to_string(),
                     api_token: "file-token".to_string(),
                     pat: String::new(),
+                    session_login: false,
                 }),
                 ..AuthConfig::default()
             },
@@ -459,7 +919,7 @@ mod tests {
             ("CME_AUTH__CONFLUENCE__API_TOKEN", "env-token".to_string()),
         ]);
 
-        apply_env_vars(&mut config, |key| values.get(key).cloned());
+        apply_env_vars(&mut config, |key| values.get(key).cloned()).expect("env override succeeds");
 
         let credentials = config
             .auth
@@ -483,6 +943,7 @@ mod tests {
                     username: "config-user".to_string(),
                     api_token: "config-token".to_string(),
                     pat: String::new(),
+                    session_login: false,
                 }),
                 ..AuthConfig::default()
             },
@@ -493,6 +954,7 @@ mod tests {
             username: Some("cli-user".to_string()),
             api_token: Some("cli-token".to_string()),
             pat: None,
+            session_login: None,
         };
 
         let effective = config.with_overrides(&overrides);
@@ -515,7 +977,9 @@ mod tests {
             ("CME_AUTH__CONFLUENCE__API_TOKEN", "env-token".to_string()),
         ]);
 
-        let effective = config.with_env_vars(|key| values.get(key).cloned());
+        let effective = config
+            .with_env_vars(|key| values.get(key).cloned())
+            .expect("env override succeeds");
 
         assert!(config.auth.default_confluence.is_none());
         let credentials = effective

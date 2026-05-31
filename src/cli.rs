@@ -21,11 +21,19 @@ pub struct Cli {
     #[arg(long, global = true, env = "CME_AUTH__CONFLUENCE__USERNAME")]
     pub username: Option<String>,
 
-    #[arg(long, global = true, env = "CME_AUTH__CONFLUENCE__API_TOKEN")]
+    #[arg(
+        long,
+        visible_alias = "password",
+        global = true,
+        env = "CME_AUTH__CONFLUENCE__API_TOKEN"
+    )]
     pub api_token: Option<String>,
 
     #[arg(long, global = true, env = "CME_AUTH__CONFLUENCE__PAT")]
     pub pat: Option<String>,
+
+    #[arg(long, global = true, env = "CME_AUTH__CONFLUENCE__SESSION_LOGIN")]
+    pub session_login: Option<bool>,
 
     #[command(subcommand)]
     pub command: Command,
@@ -39,6 +47,7 @@ impl Cli {
             username: self.username.clone(),
             api_token: self.api_token.clone(),
             pat: self.pat.clone(),
+            session_login: self.session_login,
         }
     }
 }
