@@ -821,7 +821,7 @@
           "name": "TestConfluenceUrlInFrontmatter.test_get_web_url_combines_base_and_webui",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/conversion_confluence.rs"
           }
         },
@@ -829,7 +829,7 @@
           "name": "TestConfluenceUrlInFrontmatter.test_get_tiny_url_combines_base_and_tinyui",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/conversion_confluence.rs"
           }
         },
@@ -837,7 +837,7 @@
           "name": "TestConfluenceUrlInFrontmatter.test_helpers_strip_redundant_separators",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/conversion_confluence.rs"
           }
         },
@@ -845,7 +845,7 @@
           "name": "TestConfluenceUrlInFrontmatter.test_helpers_return_empty_when_links_missing",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/conversion_confluence.rs"
           }
         },
@@ -853,7 +853,7 @@
           "name": "TestConfluenceUrlInFrontmatter.test_helpers_return_empty_when_links_not_dict",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/conversion_confluence.rs"
           }
         },
@@ -861,7 +861,7 @@
           "name": "TestConfluenceUrlInFrontmatter.test_helpers_return_empty_when_base_or_rel_missing",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/conversion_confluence.rs"
           }
         },
@@ -877,7 +877,7 @@
           "name": "TestConfluenceUrlInFrontmatter.test_frontmatter_contains_tinyui_url_when_mode_tinyui",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/conversion_confluence.rs"
           }
         },
@@ -885,7 +885,7 @@
           "name": "TestConfluenceUrlInFrontmatter.test_frontmatter_contains_both_when_mode_both",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/conversion_confluence.rs"
           }
         },
@@ -893,7 +893,7 @@
           "name": "TestConfluenceUrlInFrontmatter.test_frontmatter_omits_urls_when_mode_none",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/conversion_confluence.rs"
           }
         },
@@ -901,7 +901,7 @@
           "name": "TestConfluenceUrlInFrontmatter.test_frontmatter_skips_when_url_value_is_empty",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/conversion_confluence.rs"
           }
         },
@@ -909,7 +909,7 @@
           "name": "TestConfluenceUrlInFrontmatter.test_macro_value_takes_precedence_over_extracted_url",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/conversion_confluence.rs"
           }
         },
@@ -917,7 +917,7 @@
           "name": "TestPageMetadataInFrontmatter.test_default_disabled_writes_no_metadata",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/conversion_confluence.rs"
           }
         },
@@ -925,7 +925,7 @@
           "name": "TestPageMetadataInFrontmatter.test_enabled_writes_all_eight_keys",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/conversion_confluence.rs"
           }
         },
@@ -933,7 +933,7 @@
           "name": "TestPageMetadataInFrontmatter.test_blogpost_type_renders",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/conversion_confluence.rs"
           }
         },
@@ -941,7 +941,7 @@
           "name": "TestPageMetadataInFrontmatter.test_macro_precedence_for_page_id",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/conversion_confluence.rs"
           }
         },
@@ -949,7 +949,7 @@
           "name": "TestPageMetadataInFrontmatter.test_macro_precedence_for_history_fields",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/conversion_confluence.rs"
           }
         },
@@ -957,7 +957,7 @@
           "name": "TestPageMetadataInFrontmatter.test_empty_display_name_skipped",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/conversion_confluence.rs"
           }
         },
@@ -965,7 +965,7 @@
           "name": "TestPageMetadataInFrontmatter.test_empty_creator_skipped",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/conversion_confluence.rs"
           }
         },
@@ -973,7 +973,7 @@
           "name": "TestPageMetadataInFrontmatter.test_empty_type_skipped",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/conversion_confluence.rs"
           }
         },

@@ -6,8 +6,8 @@ use anyhow::{Context, Result};
 use crate::config::AppConfig;
 use crate::confluence::{ConfluenceClient, Page};
 use crate::markdown::{
-    MarkdownConversionOptions, PageMarkdownOptions, PagePropertiesFormat,
-    page_to_markdown_with_options,
+    ConfluenceUrlFrontmatterMode, MarkdownConversionOptions, PageMarkdownOptions,
+    PagePropertiesFormat, page_to_markdown_with_options,
 };
 
 #[derive(Debug)]
@@ -81,11 +81,22 @@ fn export_page(config: &AppConfig, page: &Page) -> Result<()> {
                     config.export.page_properties_format
                 )
             })?;
+    let confluence_url_mode = ConfluenceUrlFrontmatterMode::from_config_value(
+        &config.export.confluence_url_in_frontmatter,
+    )
+    .with_context(|| {
+        format!(
+            "unsupported export.confluence_url_in_frontmatter '{}'",
+            config.export.confluence_url_in_frontmatter
+        )
+    })?;
     let markdown = page_to_markdown_with_options(
         page,
         PageMarkdownOptions {
             include_document_title: config.export.include_document_title,
             page_properties_format,
+            confluence_url_mode,
+            include_page_metadata: config.export.page_metadata_in_frontmatter,
             conversion: MarkdownConversionOptions::default(),
         },
     );
@@ -136,7 +147,7 @@ fn sanitize_path_segment(value: &str) -> String {
 mod tests {
     use std::path::Path;
 
-    use crate::confluence::Page;
+    use crate::confluence::{Page, PageMetadata};
 
     use super::render_page_path;
 
@@ -146,12 +157,15 @@ mod tests {
             id: "123".to_string(),
             title: "A/B: Page".to_string(),
             space_key: "DOC".to_string(),
+            page_type: "page".to_string(),
             html: String::new(),
             body_storage: String::new(),
             editor2: String::new(),
             base_url: "https://example.test".to_string(),
             web_url: None,
+            tiny_url: None,
             version: None,
+            metadata: PageMetadata::default(),
             ancestors: vec!["Root".to_string()],
         };
 

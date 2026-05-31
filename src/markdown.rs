@@ -21,6 +21,35 @@ pub use page_properties::{
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ConfluenceUrlFrontmatterMode {
+    None,
+    Webui,
+    Tinyui,
+    Both,
+}
+
+impl ConfluenceUrlFrontmatterMode {
+    #[must_use]
+    pub fn from_config_value(value: &str) -> Option<Self> {
+        match value {
+            "none" => Some(Self::None),
+            "webui" => Some(Self::Webui),
+            "tinyui" => Some(Self::Tinyui),
+            "both" => Some(Self::Both),
+            _ => None,
+        }
+    }
+
+    const fn includes_webui(self) -> bool {
+        matches!(self, Self::Webui | Self::Both)
+    }
+
+    const fn includes_tinyui(self) -> bool {
+        matches!(self, Self::Tinyui | Self::Both)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum IncludeMacroMode {
     Inline,
     Transclusion,
@@ -30,6 +59,8 @@ pub enum IncludeMacroMode {
 pub struct PageMarkdownOptions {
     pub include_document_title: bool,
     pub page_properties_format: PagePropertiesFormat,
+    pub confluence_url_mode: ConfluenceUrlFrontmatterMode,
+    pub include_page_metadata: bool,
     pub conversion: MarkdownConversionOptions,
 }
 
@@ -39,6 +70,8 @@ impl PageMarkdownOptions {
         Self {
             include_document_title,
             page_properties_format: PagePropertiesFormat::Table,
+            confluence_url_mode: ConfluenceUrlFrontmatterMode::None,
+            include_page_metadata: true,
             conversion: MarkdownConversionOptions::default_enabled(),
         }
     }
@@ -129,20 +162,30 @@ pub fn page_to_markdown_with_options(page: &Page, options: PageMarkdownOptions) 
 
     let mut output = String::new();
     output.push_str("---\n");
-    let _ = writeln!(output, "confluence_page_id: \"{}\"", escape_yaml(&page.id));
-    let _ = writeln!(
-        output,
-        "confluence_space_key: \"{}\"",
-        escape_yaml(&page.space_key)
-    );
-    if let Some(version) = page.version {
-        let _ = writeln!(output, "confluence_version: {version}");
+    let page_properties = page_properties.properties;
+    if options.include_page_metadata {
+        write_page_metadata(&mut output, page, &page_properties);
     }
-    if let Some(web_url) = &page.web_url {
-        let _ = writeln!(output, "confluence_web_url: \"{}\"", escape_yaml(web_url));
+    if options.confluence_url_mode.includes_webui()
+        && let Some(web_url) = &page.web_url
+        && !web_url.is_empty()
+        && !page_properties.contains_key("confluence_webui_url")
+    {
+        write_frontmatter_plain_or_quoted(&mut output, "confluence_webui_url", web_url);
     }
-    for (key, value) in page_properties.properties {
-        let _ = writeln!(output, "{key}: \"{}\"", escape_yaml(&value));
+    if options.confluence_url_mode.includes_tinyui()
+        && let Some(tiny_url) = &page.tiny_url
+        && !tiny_url.is_empty()
+        && !page_properties.contains_key("confluence_tinyui_url")
+    {
+        write_frontmatter_plain_or_quoted(&mut output, "confluence_tinyui_url", tiny_url);
+    }
+    for (key, value) in page_properties {
+        if is_confluence_frontmatter_key(&key) {
+            write_frontmatter_plain_or_quoted(&mut output, &key, &value);
+        } else {
+            let _ = writeln!(output, "{key}: \"{}\"", escape_yaml(&value));
+        }
     }
     output.push_str("---\n\n");
 
@@ -154,6 +197,152 @@ pub fn page_to_markdown_with_options(page: &Page, options: PageMarkdownOptions) 
     output.push_str(&body);
     output.push('\n');
     output
+}
+
+fn write_page_metadata(
+    output: &mut String,
+    page: &Page,
+    page_properties: &std::collections::BTreeMap<String, String>,
+) {
+    write_frontmatter_single_quoted_if_absent(
+        output,
+        page_properties,
+        "confluence_page_id",
+        &page.id,
+    );
+    write_frontmatter_raw_if_absent(
+        output,
+        page_properties,
+        "confluence_space_key",
+        &page.space_key,
+    );
+    write_frontmatter_raw_if_absent(output, page_properties, "confluence_type", &page.page_type);
+    if let Some(created) = &page.metadata.created {
+        write_frontmatter_single_quoted_if_absent(
+            output,
+            page_properties,
+            "confluence_created",
+            created,
+        );
+    }
+    if let Some(created_by) = &page.metadata.created_by {
+        write_frontmatter_raw_if_absent(
+            output,
+            page_properties,
+            "confluence_created_by",
+            created_by,
+        );
+    }
+    if let Some(last_modified) = &page.metadata.last_modified {
+        write_frontmatter_single_quoted_if_absent(
+            output,
+            page_properties,
+            "confluence_last_modified",
+            last_modified,
+        );
+    }
+    if let Some(last_modified_by) = &page.metadata.last_modified_by {
+        write_frontmatter_raw_if_absent(
+            output,
+            page_properties,
+            "confluence_last_modified_by",
+            last_modified_by,
+        );
+    }
+    if let Some(version) = page.version
+        && !page_properties.contains_key("confluence_version")
+    {
+        let _ = writeln!(output, "confluence_version: {version}");
+    }
+}
+
+fn write_frontmatter_raw_if_absent(
+    output: &mut String,
+    page_properties: &std::collections::BTreeMap<String, String>,
+    key: &str,
+    value: &str,
+) {
+    if value.is_empty() || page_properties.contains_key(key) {
+        return;
+    }
+    write_frontmatter_plain_or_quoted(output, key, value);
+}
+
+fn write_frontmatter_single_quoted_if_absent(
+    output: &mut String,
+    page_properties: &std::collections::BTreeMap<String, String>,
+    key: &str,
+    value: &str,
+) {
+    if value.is_empty() || page_properties.contains_key(key) {
+        return;
+    }
+    let _ = writeln!(output, "{key}: '{}'", value.replace('\'', "''"));
+}
+
+fn write_frontmatter_plain_or_quoted(output: &mut String, key: &str, value: &str) {
+    if is_yaml_plain_safe(value) {
+        let _ = writeln!(output, "{key}: {value}");
+    } else {
+        let _ = writeln!(output, "{key}: '{}'", value.replace('\'', "''"));
+    }
+}
+
+fn is_yaml_plain_safe(value: &str) -> bool {
+    if value.is_empty()
+        || value.trim() != value
+        || value.contains('\n')
+        || value.contains('\r')
+        || value.contains(": ")
+        || value.contains(" #")
+    {
+        return false;
+    }
+    if value.chars().next().is_some_and(|ch| {
+        matches!(
+            ch,
+            '-' | '?'
+                | ':'
+                | ','
+                | '['
+                | ']'
+                | '{'
+                | '}'
+                | '#'
+                | '&'
+                | '*'
+                | '!'
+                | '|'
+                | '>'
+                | '\''
+                | '"'
+                | '%'
+                | '@'
+                | '`'
+        )
+    }) {
+        return false;
+    }
+    matches!(
+        serde_yaml::from_str::<serde_yaml::Value>(value),
+        Ok(serde_yaml::Value::String(parsed)) if parsed == value
+    )
+}
+
+fn is_confluence_frontmatter_key(key: &str) -> bool {
+    matches!(
+        key,
+        "confluence_page_id"
+            | "confluence_space_key"
+            | "confluence_type"
+            | "confluence_created"
+            | "confluence_created_by"
+            | "confluence_last_modified"
+            | "confluence_last_modified_by"
+            | "confluence_version"
+            | "confluence_webui_url"
+            | "confluence_tinyui_url"
+    )
 }
 
 #[must_use]
@@ -737,7 +926,7 @@ fn unescape_html(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use crate::confluence::Page;
+    use crate::confluence::{Page, PageMetadata};
 
     use super::{IncludeMacroMode, page_to_markdown, storage_body_to_markdown};
 
@@ -747,12 +936,15 @@ mod tests {
             id: "123".to_string(),
             title: "Title".to_string(),
             space_key: "DOC".to_string(),
+            page_type: "page".to_string(),
             html: "<p>Hello <strong>world</strong></p>".to_string(),
             body_storage: String::new(),
             editor2: String::new(),
             base_url: "https://example.test".to_string(),
             web_url: None,
+            tiny_url: None,
             version: Some(2),
+            metadata: PageMetadata::default(),
             ancestors: Vec::new(),
         };
 
@@ -794,6 +986,7 @@ mod tests {
             id: "123".to_string(),
             title: "Title".to_string(),
             space_key: "DOC".to_string(),
+            page_type: "page".to_string(),
             html: r#"<span data-macro-name="plantuml"></span>"#.to_string(),
             body_storage: concat!(
                 r#"<ac:structured-macro ac:name="plantuml"><ac:plain-text-body>"#,
@@ -804,7 +997,9 @@ mod tests {
             editor2: String::new(),
             base_url: "https://example.test".to_string(),
             web_url: None,
+            tiny_url: None,
             version: None,
+            metadata: PageMetadata::default(),
             ancestors: Vec::new(),
         };
 

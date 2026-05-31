@@ -10,7 +10,7 @@ use url::Url;
 
 use crate::config::{ApiDetails, AppConfig, credential_for};
 
-const PAGE_EXPAND: &str = "body.storage,body.view,body.editor2,version,space,ancestors";
+const PAGE_EXPAND: &str = "body.storage,body.view,body.editor2,version,history,space,ancestors";
 
 #[derive(Debug, Clone)]
 pub struct ConfluenceClient {
@@ -271,19 +271,31 @@ pub struct Page {
     pub id: String,
     pub title: String,
     pub space_key: String,
+    pub page_type: String,
     pub html: String,
     pub body_storage: String,
     pub editor2: String,
     pub base_url: String,
     pub web_url: Option<String>,
+    pub tiny_url: Option<String>,
     pub version: Option<u64>,
+    pub metadata: PageMetadata,
     pub ancestors: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct PageMetadata {
+    pub created: Option<String>,
+    pub created_by: Option<String>,
+    pub last_modified: Option<String>,
+    pub last_modified_by: Option<String>,
 }
 
 impl Page {
     fn from_response(base_url: &str, response: ContentResponse) -> Self {
         let id = response.id;
         let title = response.title;
+        let page_type = response.content_type.unwrap_or_default();
         let space_key = response
             .space
             .map_or_else(|| "UNKNOWN".to_string(), |space| space.key);
@@ -302,11 +314,32 @@ impl Page {
                 (html, body_storage, editor2)
             },
         );
-        let web_url = response
-            .links
-            .and_then(|links| links.webui)
-            .map(|path| join_web_url(base_url, &path));
-        let version = response.version.map(|version| version.number);
+        let (web_url, tiny_url) = response.links.map_or((None, None), |links| {
+            let link_base = links.base.as_deref().unwrap_or(base_url);
+            (
+                links.webui.map(|path| join_web_url(link_base, &path)),
+                links.tinyui.map(|path| join_web_url(link_base, &path)),
+            )
+        });
+        let version = response.version.as_ref().map(|version| version.number);
+        let metadata = PageMetadata {
+            created: response
+                .history
+                .as_ref()
+                .and_then(|history| history.created.clone()),
+            created_by: response
+                .history
+                .as_ref()
+                .and_then(|history| history.created_by.display_name.clone()),
+            last_modified: response
+                .version
+                .as_ref()
+                .and_then(|version| version.when.clone()),
+            last_modified_by: response
+                .version
+                .as_ref()
+                .and_then(|version| version.by.display_name.clone()),
+        };
         let ancestors = response
             .ancestors
             .into_iter()
@@ -316,12 +349,15 @@ impl Page {
             id,
             title,
             space_key,
+            page_type,
             html,
             body_storage,
             editor2,
             base_url: base_url.to_string(),
             web_url,
+            tiny_url,
             version,
+            metadata,
             ancestors,
         }
     }
@@ -547,6 +583,8 @@ struct ListResponse<T> {
 struct ContentResponse {
     id: String,
     title: String,
+    #[serde(default, rename = "type")]
+    content_type: Option<String>,
     #[serde(default)]
     space: Option<Space>,
     #[serde(default)]
@@ -554,8 +592,14 @@ struct ContentResponse {
     #[serde(default)]
     version: Option<Version>,
     #[serde(default)]
+    history: Option<History>,
+    #[serde(default)]
     ancestors: Vec<Ancestor>,
-    #[serde(default, rename = "_links")]
+    #[serde(
+        default,
+        rename = "_links",
+        deserialize_with = "deserialize_optional_links"
+    )]
     links: Option<Links>,
 }
 
@@ -582,6 +626,24 @@ struct BodyRepresentation {
 #[derive(Debug, Deserialize)]
 struct Version {
     number: u64,
+    #[serde(default)]
+    when: Option<String>,
+    #[serde(default)]
+    by: VersionUser,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct VersionUser {
+    #[serde(default, rename = "displayName")]
+    display_name: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct History {
+    #[serde(default)]
+    created: Option<String>,
+    #[serde(default, rename = "createdBy")]
+    created_by: VersionUser,
 }
 
 #[derive(Debug, Deserialize)]
@@ -591,7 +653,24 @@ struct Ancestor {
 
 #[derive(Debug, Deserialize)]
 struct Links {
+    base: Option<String>,
     webui: Option<String>,
+    tinyui: Option<String>,
+}
+
+fn deserialize_optional_links<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Option<Links>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    match value {
+        Some(value @ serde_json::Value::Object(_)) => serde_json::from_value(value)
+            .map(Some)
+            .map_err(serde::de::Error::custom),
+        _ => Ok(None),
+    }
 }
 
 #[cfg(test)]

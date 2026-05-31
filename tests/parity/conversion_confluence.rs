@@ -1,9 +1,10 @@
-use confluence_to_markdown::confluence::{ConfluenceRef, Page};
+use confluence_to_markdown::config::AppConfig;
+use confluence_to_markdown::confluence::{ConfluenceClient, ConfluenceRef, Page, PageMetadata};
 use confluence_to_markdown::markdown::{
-    MarkdownConversionOptions, PageMarkdownOptions, PagePropertiesFormat, RichFormattingOptions,
-    TableConversionOptions, convert_page_properties, page_to_markdown,
-    page_to_markdown_with_options, parse_image_captions, storage_body_to_markdown,
-    storage_body_to_markdown_with_options,
+    ConfluenceUrlFrontmatterMode, MarkdownConversionOptions, PageMarkdownOptions,
+    PagePropertiesFormat, RichFormattingOptions, TableConversionOptions, convert_page_properties,
+    page_to_markdown, page_to_markdown_with_options, parse_image_captions,
+    storage_body_to_markdown, storage_body_to_markdown_with_options,
 };
 
 #[test]
@@ -351,12 +352,15 @@ fn page_markdown_applies_page_properties_format_to_real_output() {
         id: "123".to_string(),
         title: "Test Page".to_string(),
         space_key: "TS".to_string(),
+        page_type: "page".to_string(),
         html: DETAILS_HTML.to_string(),
         body_storage: String::new(),
         editor2: String::new(),
         base_url: "https://example.com".to_string(),
         web_url: None,
+        tiny_url: None,
         version: Some(1),
+        metadata: PageMetadata::default(),
         ancestors: Vec::new(),
     };
 
@@ -365,6 +369,8 @@ fn page_markdown_applies_page_properties_format_to_real_output() {
         PageMarkdownOptions {
             include_document_title: false,
             page_properties_format: PagePropertiesFormat::Frontmatter,
+            confluence_url_mode: ConfluenceUrlFrontmatterMode::None,
+            include_page_metadata: true,
             conversion: MarkdownConversionOptions::default(),
         },
     );
@@ -500,18 +506,628 @@ fn frontmatter_contains_confluence_web_url_when_available() {
         id: "123".to_string(),
         title: "Test Page".to_string(),
         space_key: "TS".to_string(),
+        page_type: "page".to_string(),
         html: "<p>body</p>".to_string(),
         body_storage: String::new(),
         editor2: String::new(),
         base_url: "https://example.com".to_string(),
         web_url: Some("https://example.com/display/TS/Test+Page".to_string()),
+        tiny_url: Some("https://example.com/x/AbCdEf".to_string()),
         version: Some(1),
+        metadata: PageMetadata::default(),
         ancestors: Vec::new(),
     };
 
-    let markdown = page_to_markdown(&page, false);
+    let markdown = page_to_markdown_with_options(
+        &page,
+        PageMarkdownOptions {
+            include_document_title: false,
+            page_properties_format: PagePropertiesFormat::Table,
+            confluence_url_mode: ConfluenceUrlFrontmatterMode::Webui,
+            include_page_metadata: true,
+            conversion: MarkdownConversionOptions::default(),
+        },
+    );
 
-    assert!(markdown.contains(r#"confluence_web_url: "https://example.com/display/TS/Test+Page""#));
+    assert!(markdown.contains("confluence_webui_url: https://example.com/display/TS/Test+Page"));
+    assert!(!markdown.contains("confluence_tinyui_url"));
+}
+
+#[test]
+fn frontmatter_contains_tinyui_or_both_urls_by_mode() {
+    let page = Page {
+        id: "123".to_string(),
+        title: "Test Page".to_string(),
+        space_key: "TS".to_string(),
+        page_type: "page".to_string(),
+        html: "<p>body</p>".to_string(),
+        body_storage: String::new(),
+        editor2: String::new(),
+        base_url: "https://example.com".to_string(),
+        web_url: Some("https://example.com/display/TS/Test+Page".to_string()),
+        tiny_url: Some("https://example.com/x/AbCdEf".to_string()),
+        version: Some(1),
+        metadata: PageMetadata::default(),
+        ancestors: Vec::new(),
+    };
+
+    let tiny = page_to_markdown_with_options(
+        &page,
+        PageMarkdownOptions {
+            include_document_title: false,
+            page_properties_format: PagePropertiesFormat::Table,
+            confluence_url_mode: ConfluenceUrlFrontmatterMode::Tinyui,
+            include_page_metadata: true,
+            conversion: MarkdownConversionOptions::default(),
+        },
+    );
+    assert!(tiny.contains("confluence_tinyui_url: https://example.com/x/AbCdEf"));
+    assert!(!tiny.contains("confluence_webui_url"));
+
+    let both = page_to_markdown_with_options(
+        &page,
+        PageMarkdownOptions {
+            include_document_title: false,
+            page_properties_format: PagePropertiesFormat::Table,
+            confluence_url_mode: ConfluenceUrlFrontmatterMode::Both,
+            include_page_metadata: true,
+            conversion: MarkdownConversionOptions::default(),
+        },
+    );
+    assert!(both.contains("confluence_webui_url"));
+    assert!(both.contains("confluence_tinyui_url"));
+}
+
+#[test]
+fn frontmatter_omits_urls_for_none_empty_or_page_property_override() {
+    let page_without_property = Page {
+        id: "123".to_string(),
+        title: "Test Page".to_string(),
+        space_key: "TS".to_string(),
+        page_type: "page".to_string(),
+        html: "<p>body</p>".to_string(),
+        body_storage: String::new(),
+        editor2: String::new(),
+        base_url: "https://example.com".to_string(),
+        web_url: Some("https://example.com/display/TS/Test+Page".to_string()),
+        tiny_url: None,
+        version: Some(1),
+        metadata: PageMetadata::default(),
+        ancestors: Vec::new(),
+    };
+    let page_with_property = Page {
+        html: r#"
+            <div data-macro-name="details">
+                <table>
+                    <tr><th>confluence_webui_url</th><td>manual-override</td></tr>
+                </table>
+            </div>
+            <p>body</p>
+        "#
+        .to_string(),
+        ..page_without_property.clone()
+    };
+
+    let none = page_to_markdown_with_options(
+        &page_without_property,
+        PageMarkdownOptions {
+            include_document_title: false,
+            page_properties_format: PagePropertiesFormat::Frontmatter,
+            confluence_url_mode: ConfluenceUrlFrontmatterMode::None,
+            include_page_metadata: true,
+            conversion: MarkdownConversionOptions::default(),
+        },
+    );
+    assert!(!none.contains("confluence_webui_url"));
+    assert!(!none.contains("confluence_tinyui_url"));
+
+    let empty = page_to_markdown_with_options(
+        &Page {
+            web_url: Some(String::new()),
+            tiny_url: Some(String::new()),
+            ..page_without_property.clone()
+        },
+        PageMarkdownOptions {
+            include_document_title: false,
+            page_properties_format: PagePropertiesFormat::Frontmatter,
+            confluence_url_mode: ConfluenceUrlFrontmatterMode::Both,
+            include_page_metadata: true,
+            conversion: MarkdownConversionOptions::default(),
+        },
+    );
+    assert!(!empty.contains("confluence_webui_url"));
+    assert!(!empty.contains("confluence_tinyui_url"));
+
+    let overridden = page_to_markdown_with_options(
+        &page_with_property,
+        PageMarkdownOptions {
+            include_document_title: false,
+            page_properties_format: PagePropertiesFormat::Frontmatter,
+            confluence_url_mode: ConfluenceUrlFrontmatterMode::Both,
+            include_page_metadata: true,
+            conversion: MarkdownConversionOptions::default(),
+        },
+    );
+    assert!(overridden.contains("confluence_webui_url: manual-override"));
+    assert!(!overridden.contains("https://example.com/display/TS/Test+Page"));
+    assert!(!overridden.contains("confluence_tinyui_url"));
+}
+
+#[test]
+fn page_metadata_frontmatter_is_configurable_and_skips_empty_fields() {
+    let page = Page {
+        id: "123".to_string(),
+        title: "Test Page".to_string(),
+        space_key: "TEAM".to_string(),
+        page_type: "page".to_string(),
+        html: "<p>body</p>".to_string(),
+        body_storage: String::new(),
+        editor2: String::new(),
+        base_url: "https://example.com".to_string(),
+        web_url: None,
+        tiny_url: None,
+        version: Some(7),
+        metadata: PageMetadata {
+            created: Some("2024-08-15T08:34:12.000+02:00".to_string()),
+            created_by: Some("Sam Creator".to_string()),
+            last_modified: Some("2026-04-12T10:34:00.000+02:00".to_string()),
+            last_modified_by: Some("Alex Johnson".to_string()),
+        },
+        ancestors: Vec::new(),
+    };
+
+    let disabled = page_to_markdown_with_options(
+        &page,
+        PageMarkdownOptions {
+            include_document_title: false,
+            page_properties_format: PagePropertiesFormat::Table,
+            confluence_url_mode: ConfluenceUrlFrontmatterMode::None,
+            include_page_metadata: false,
+            conversion: MarkdownConversionOptions::default(),
+        },
+    );
+    assert!(!disabled.contains("confluence_page_id"));
+    assert!(!disabled.contains("confluence_space_key"));
+    assert!(!disabled.contains("confluence_type"));
+    assert!(!disabled.contains("confluence_created"));
+    assert!(!disabled.contains("confluence_created_by"));
+    assert!(!disabled.contains("confluence_last_modified"));
+    assert!(!disabled.contains("confluence_last_modified_by"));
+    assert!(!disabled.contains("confluence_version"));
+
+    let enabled = page_to_markdown_with_options(
+        &page,
+        PageMarkdownOptions {
+            include_document_title: false,
+            page_properties_format: PagePropertiesFormat::Table,
+            confluence_url_mode: ConfluenceUrlFrontmatterMode::None,
+            include_page_metadata: true,
+            conversion: MarkdownConversionOptions::default(),
+        },
+    );
+    for expected in [
+        "confluence_page_id: '123'",
+        "confluence_space_key: TEAM",
+        "confluence_type: page",
+        "confluence_created: '2024-08-15T08:34:12.000+02:00'",
+        "confluence_created_by: Sam Creator",
+        "confluence_last_modified: '2026-04-12T10:34:00.000+02:00'",
+        "confluence_last_modified_by: Alex Johnson",
+        "confluence_version: 7",
+    ] {
+        assert!(enabled.contains(expected), "{enabled}");
+    }
+
+    let empty_values = page_to_markdown_with_options(
+        &Page {
+            page_type: String::new(),
+            metadata: PageMetadata {
+                created_by: Some(String::new()),
+                last_modified_by: Some(String::new()),
+                ..page.metadata.clone()
+            },
+            ..page
+        },
+        PageMarkdownOptions {
+            include_document_title: false,
+            page_properties_format: PagePropertiesFormat::Table,
+            confluence_url_mode: ConfluenceUrlFrontmatterMode::None,
+            include_page_metadata: true,
+            conversion: MarkdownConversionOptions::default(),
+        },
+    );
+    assert!(!empty_values.contains("confluence_type"));
+    assert!(!empty_values.contains("confluence_created_by"));
+    assert!(!empty_values.contains("confluence_last_modified_by"));
+    assert!(empty_values.contains("confluence_page_id: '123'"));
+}
+
+#[test]
+fn page_property_metadata_values_take_precedence_over_api_metadata() {
+    let page = Page {
+        id: "123".to_string(),
+        title: "Test Page".to_string(),
+        space_key: "TEAM".to_string(),
+        page_type: "page".to_string(),
+        html: r#"
+            <div data-macro-name="details">
+                <table>
+                    <tr><th>confluence_page_id</th><td>macro-page</td></tr>
+                    <tr><th>confluence_type</th><td>macro-type</td></tr>
+                    <tr><th>confluence_created</th><td>macro-created</td></tr>
+                    <tr><th>confluence_created_by</th><td>macro-author</td></tr>
+                </table>
+            </div>
+        "#
+        .to_string(),
+        body_storage: String::new(),
+        editor2: String::new(),
+        base_url: "https://example.com".to_string(),
+        web_url: None,
+        tiny_url: None,
+        version: Some(7),
+        metadata: PageMetadata {
+            created: Some("2024-08-15T08:34:12.000+02:00".to_string()),
+            created_by: Some("Sam Creator".to_string()),
+            last_modified: None,
+            last_modified_by: None,
+        },
+        ancestors: Vec::new(),
+    };
+
+    let markdown = page_to_markdown_with_options(
+        &page,
+        PageMarkdownOptions {
+            include_document_title: false,
+            page_properties_format: PagePropertiesFormat::Frontmatter,
+            confluence_url_mode: ConfluenceUrlFrontmatterMode::None,
+            include_page_metadata: true,
+            conversion: MarkdownConversionOptions::default(),
+        },
+    );
+
+    for expected in [
+        "confluence_page_id: macro-page",
+        "confluence_type: macro-type",
+        "confluence_created: macro-created",
+        "confluence_created_by: macro-author",
+    ] {
+        assert!(markdown.contains(expected), "{markdown}");
+    }
+    assert!(!markdown.contains("confluence_page_id: '123'"));
+    assert!(!markdown.contains("2024-08-15T08:34:12.000+02:00"));
+    assert!(!markdown.contains("Sam Creator"));
+}
+
+#[test]
+fn confluence_frontmatter_values_with_yaml_sensitive_text_remain_valid_yaml() {
+    let page = Page {
+        id: "123".to_string(),
+        title: "Test Page".to_string(),
+        space_key: "TEAM".to_string(),
+        page_type: "page".to_string(),
+        html: r#"
+            <div data-macro-name="details">
+                <table>
+                    <tr><th>confluence_created_by</th><td>Macro: Author</td></tr>
+                    <tr><th>confluence_webui_url</th><td>manual # override</td></tr>
+                </table>
+            </div>
+        "#
+        .to_string(),
+        body_storage: String::new(),
+        editor2: String::new(),
+        base_url: "https://example.com".to_string(),
+        web_url: Some("https://example.com/display/TEAM/Test+Page".to_string()),
+        tiny_url: None,
+        version: Some(7),
+        metadata: PageMetadata {
+            created: Some("2024-08-15T08:34:12.000+02:00".to_string()),
+            created_by: Some("Sam # Creator".to_string()),
+            last_modified: None,
+            last_modified_by: None,
+        },
+        ancestors: Vec::new(),
+    };
+
+    let markdown = page_to_markdown_with_options(
+        &page,
+        PageMarkdownOptions {
+            include_document_title: false,
+            page_properties_format: PagePropertiesFormat::Frontmatter,
+            confluence_url_mode: ConfluenceUrlFrontmatterMode::Webui,
+            include_page_metadata: true,
+            conversion: MarkdownConversionOptions::default(),
+        },
+    );
+
+    assert!(markdown.contains("confluence_created_by: 'Macro: Author'"));
+    assert!(markdown.contains("confluence_webui_url: 'manual # override'"));
+    let frontmatter = frontmatter_yaml(&markdown);
+    let parsed: serde_yaml::Value =
+        serde_yaml::from_str(frontmatter).expect("front matter must remain YAML");
+    assert_eq!(
+        parsed["confluence_created_by"].as_str(),
+        Some("Macro: Author")
+    );
+    assert_eq!(
+        parsed["confluence_webui_url"].as_str(),
+        Some("manual # override")
+    );
+
+    let api_markdown = page_to_markdown_with_options(
+        &Page {
+            html: "<p>body</p>".to_string(),
+            metadata: PageMetadata {
+                created_by: Some("Sam # Creator".to_string()),
+                last_modified_by: Some("Alex: Johnson".to_string()),
+                ..page.metadata.clone()
+            },
+            ..page.clone()
+        },
+        PageMarkdownOptions {
+            include_document_title: false,
+            page_properties_format: PagePropertiesFormat::Table,
+            confluence_url_mode: ConfluenceUrlFrontmatterMode::None,
+            include_page_metadata: true,
+            conversion: MarkdownConversionOptions::default(),
+        },
+    );
+    assert!(api_markdown.contains("confluence_created_by: 'Sam # Creator'"));
+    assert!(api_markdown.contains("confluence_last_modified_by: 'Alex: Johnson'"));
+    let parsed: serde_yaml::Value =
+        serde_yaml::from_str(frontmatter_yaml(&api_markdown)).expect("API metadata YAML");
+    assert_eq!(
+        parsed["confluence_created_by"].as_str(),
+        Some("Sam # Creator")
+    );
+    assert_eq!(
+        parsed["confluence_last_modified_by"].as_str(),
+        Some("Alex: Johnson")
+    );
+}
+
+#[test]
+fn confluence_frontmatter_yaml_implicit_scalars_remain_strings() {
+    let page = Page {
+        id: "123".to_string(),
+        title: "Test Page".to_string(),
+        space_key: "TEAM".to_string(),
+        page_type: "page".to_string(),
+        html: r#"
+            <div data-macro-name="details">
+                <table>
+                    <tr><th>confluence_page_id</th><td>123</td></tr>
+                    <tr><th>confluence_type</th><td>true</td></tr>
+                    <tr><th>confluence_space_key</th><td>null</td></tr>
+                </table>
+            </div>
+        "#
+        .to_string(),
+        body_storage: String::new(),
+        editor2: String::new(),
+        base_url: "https://example.com".to_string(),
+        web_url: None,
+        tiny_url: None,
+        version: Some(7),
+        metadata: PageMetadata::default(),
+        ancestors: Vec::new(),
+    };
+
+    let markdown = page_to_markdown_with_options(
+        &page,
+        PageMarkdownOptions {
+            include_document_title: false,
+            page_properties_format: PagePropertiesFormat::Frontmatter,
+            confluence_url_mode: ConfluenceUrlFrontmatterMode::None,
+            include_page_metadata: true,
+            conversion: MarkdownConversionOptions::default(),
+        },
+    );
+
+    assert!(markdown.contains("confluence_page_id: '123'"), "{markdown}");
+    assert!(markdown.contains("confluence_type: 'true'"), "{markdown}");
+    assert!(
+        markdown.contains("confluence_space_key: 'null'"),
+        "{markdown}"
+    );
+    let parsed: serde_yaml::Value =
+        serde_yaml::from_str(frontmatter_yaml(&markdown)).expect("front matter must remain YAML");
+    assert_eq!(parsed["confluence_page_id"].as_str(), Some("123"));
+    assert_eq!(parsed["confluence_type"].as_str(), Some("true"));
+    assert_eq!(parsed["confluence_space_key"].as_str(), Some("null"));
+}
+
+#[tokio::test]
+async fn confluence_response_metadata_populates_page_model() {
+    let page_body = r#"{
+        "id": "123",
+        "type": "blogpost",
+        "title": "Test Page",
+        "space": {"key": "TEAM"},
+        "body": {"storage": {"value": "<p>Hello</p>"}},
+        "version": {
+            "number": 7,
+            "when": "2026-04-12T10:34:00.000+02:00",
+            "by": {"displayName": "Alex Johnson"}
+        },
+        "history": {
+            "created": "2024-08-15T08:34:12.000+02:00",
+            "createdBy": {"displayName": "Sam Creator"}
+        },
+        "ancestors": []
+    }"#;
+    let server = crate::http::MockHttpServer::respond_once(
+        "HTTP/1.1 200 OK",
+        &[("content-type", "application/json")],
+        page_body,
+    );
+    let client =
+        ConfluenceClient::new(AppConfig::default()).expect("create Confluence client for test");
+    let url = format!("{}/spaces/TEAM/pages/123/Test+Page", server.base_url());
+
+    let page = client
+        .page_from_url(&url)
+        .await
+        .expect("page fetch succeeds");
+
+    let requests = server.requests();
+    server.join();
+    assert_eq!(requests.len(), 1);
+    assert!(
+        requests[0].contains("history"),
+        "metadata fetch must request history expansion: {}",
+        requests[0]
+    );
+    assert_eq!(page.page_type, "blogpost");
+    assert_eq!(
+        page.metadata.created.as_deref(),
+        Some("2024-08-15T08:34:12.000+02:00")
+    );
+    assert_eq!(page.metadata.created_by.as_deref(), Some("Sam Creator"));
+    assert_eq!(
+        page.metadata.last_modified.as_deref(),
+        Some("2026-04-12T10:34:00.000+02:00")
+    );
+    assert_eq!(
+        page.metadata.last_modified_by.as_deref(),
+        Some("Alex Johnson")
+    );
+}
+
+fn frontmatter_yaml(markdown: &str) -> &str {
+    let body = markdown
+        .strip_prefix("---\n")
+        .expect("markdown must start with front matter");
+    let (frontmatter, _) = body
+        .split_once("\n---\n")
+        .expect("markdown must close front matter");
+    frontmatter
+}
+
+#[tokio::test]
+async fn confluence_response_links_build_webui_and_tinyui_urls() {
+    let page_body = r#"{
+        "id": "123",
+        "title": "Test Page",
+        "space": {"key": "TEST"},
+        "body": {"storage": {"value": "<p>Hello</p>"}},
+        "ancestors": [],
+        "_links": {
+            "base": "https://example.atlassian.net/wiki/",
+            "webui": "/spaces/TEST/pages/123/Test+Page",
+            "tinyui": "/x/AbCdEf"
+        }
+    }"#;
+    let server = crate::http::MockHttpServer::respond_once(
+        "HTTP/1.1 200 OK",
+        &[("content-type", "application/json")],
+        page_body,
+    );
+    let client =
+        ConfluenceClient::new(AppConfig::default()).expect("create Confluence client for test");
+    let url = format!("{}/spaces/TEST/pages/123/Test+Page", server.base_url());
+
+    let page = client
+        .page_from_url(&url)
+        .await
+        .expect("page fetch succeeds");
+
+    server.join();
+    assert_eq!(
+        page.web_url.as_deref(),
+        Some("https://example.atlassian.net/wiki/spaces/TEST/pages/123/Test+Page")
+    );
+    assert_eq!(
+        page.tiny_url.as_deref(),
+        Some("https://example.atlassian.net/wiki/x/AbCdEf")
+    );
+}
+
+#[tokio::test]
+async fn confluence_response_links_without_item_base_fall_back_to_request_base_url() {
+    let page_body = r#"{
+        "id": "123",
+        "title": "Test Page",
+        "space": {"key": "TEST"},
+        "body": {"storage": {"value": "<p>Hello</p>"}},
+        "ancestors": [],
+        "_links": {
+            "webui": "/display/TEST/Test+Page",
+            "tinyui": "/x/AbCdEf"
+        }
+    }"#;
+    let server = crate::http::MockHttpServer::respond_once(
+        "HTTP/1.1 200 OK",
+        &[("content-type", "application/json")],
+        page_body,
+    );
+    let client =
+        ConfluenceClient::new(AppConfig::default()).expect("create Confluence client for test");
+    let base_url = server.base_url();
+    let url = format!("{base_url}/spaces/TEST/pages/123/Test+Page");
+
+    let page = client
+        .page_from_url(&url)
+        .await
+        .expect("page fetch succeeds");
+
+    server.join();
+    assert_eq!(
+        page.web_url.as_deref(),
+        Some(format!("{base_url}/display/TEST/Test+Page").as_str())
+    );
+    assert_eq!(
+        page.tiny_url.as_deref(),
+        Some(format!("{base_url}/x/AbCdEf").as_str())
+    );
+}
+
+#[tokio::test]
+async fn confluence_response_links_missing_or_invalid_yield_no_urls() {
+    for page_body in [
+        r#"{
+            "id": "123",
+            "title": "Test Page",
+            "space": {"key": "TEST"},
+            "body": {"storage": {"value": "<p>Hello</p>"}},
+            "ancestors": []
+        }"#,
+        r#"{
+            "id": "123",
+            "title": "Test Page",
+            "space": {"key": "TEST"},
+            "body": {"storage": {"value": "<p>Hello</p>"}},
+            "ancestors": [],
+            "_links": "broken"
+        }"#,
+        r#"{
+            "id": "123",
+            "title": "Test Page",
+            "space": {"key": "TEST"},
+            "body": {"storage": {"value": "<p>Hello</p>"}},
+            "ancestors": [],
+            "_links": {"base": "https://example.atlassian.net/wiki"}
+        }"#,
+    ] {
+        let server = crate::http::MockHttpServer::respond_once(
+            "HTTP/1.1 200 OK",
+            &[("content-type", "application/json")],
+            page_body,
+        );
+        let client =
+            ConfluenceClient::new(AppConfig::default()).expect("create Confluence client for test");
+        let url = format!("{}/spaces/TEST/pages/123/Test+Page", server.base_url());
+
+        let page = client
+            .page_from_url(&url)
+            .await
+            .expect("page fetch succeeds");
+
+        server.join();
+        assert!(page.web_url.is_none(), "{page_body}");
+        assert!(page.tiny_url.is_none(), "{page_body}");
+    }
 }
 
 #[test]
@@ -520,6 +1136,7 @@ fn page_markdown_preserves_nested_table_html_in_main_output() {
         id: "123".to_string(),
         title: "Test Page".to_string(),
         space_key: "TS".to_string(),
+        page_type: "page".to_string(),
         html: r"
             <table>
                 <tr><td>Outer</td></tr>
@@ -531,7 +1148,9 @@ fn page_markdown_preserves_nested_table_html_in_main_output() {
         editor2: String::new(),
         base_url: "https://example.com".to_string(),
         web_url: None,
+        tiny_url: None,
         version: Some(1),
+        metadata: PageMetadata::default(),
         ancestors: Vec::new(),
     };
 
