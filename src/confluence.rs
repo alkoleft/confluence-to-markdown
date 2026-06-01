@@ -134,9 +134,27 @@ impl ConfluenceClient {
     }
 
     async fn descendants(&self, base_url: &str, page_id: &str) -> Result<Vec<Page>> {
-        let path = format!("/content/{page_id}/descendant/page");
+        let mut pages = Vec::new();
+        let mut stack = self
+            .child_pages(base_url, page_id)
+            .await?
+            .into_iter()
+            .rev()
+            .collect::<Vec<_>>();
+        while let Some(page) = stack.pop() {
+            let child_page_id = page.id.clone();
+            pages.push(page);
+            let children = self.child_pages(base_url, &child_page_id).await?;
+            stack.extend(children.into_iter().rev());
+        }
+        Ok(pages)
+    }
+
+    async fn child_pages(&self, base_url: &str, page_id: &str) -> Result<Vec<Page>> {
+        let path = format!("/content/{page_id}/child/page");
         self.paginated_pages(base_url, &path, &[("expand", PAGE_EXPAND)])
             .await
+            .with_context(|| format!("failed to fetch child pages for page '{page_id}'"))
     }
 
     async fn pages_in_space(&self, base_url: &str, space_key: &str) -> Result<Vec<Page>> {
@@ -201,13 +219,24 @@ impl ConfluenceClient {
             .and_then(|children| children.attachment.as_ref())
             .is_some_and(ListResponse::may_continue);
         let mut page = Page::from_response(base_url, response);
-        if attachments_may_continue {
+        if attachments_may_continue || page_requires_attachment_lookup(&page) {
             page.attachments = self.attachments_for_page(base_url, &page.id).await?;
         }
         Ok(page)
     }
 
     async fn attachments_for_page(
+        &self,
+        base_url: &str,
+        page_id: &str,
+    ) -> Result<Vec<PageAttachment>> {
+        if self.config.connection_config.use_v2_api && is_cloud_base_url(base_url) {
+            return self.attachments_for_page_v2(base_url, page_id).await;
+        }
+        self.attachments_for_page_v1(base_url, page_id).await
+    }
+
+    async fn attachments_for_page_v1(
         &self,
         base_url: &str,
         page_id: &str,
@@ -244,6 +273,47 @@ impl ConfluenceClient {
                 break;
             }
             start += count as u64;
+        }
+        Ok(attachments)
+    }
+
+    async fn attachments_for_page_v2(
+        &self,
+        base_url: &str,
+        page_id: &str,
+    ) -> Result<Vec<PageAttachment>> {
+        let mut next = Some(api_v2_url(
+            base_url,
+            &format!("/pages/{page_id}/attachments"),
+        )?);
+        let mut attachments = Vec::new();
+        while let Some(url) = next {
+            let response = self
+                .prepare_request(
+                    base_url,
+                    self.http
+                        .get(url)
+                        .query(&[("limit", "100"), ("status", "current")]),
+                )
+                .await?
+                .send()
+                .await?
+                .error_for_status()?
+                .json::<ListResponse<AttachmentV2Response>>()
+                .await?;
+            next = response
+                .links
+                .as_ref()
+                .and_then(|links| links.next.as_deref())
+                .filter(|next| !next.is_empty())
+                .map(|next| confluence_link_url(base_url, next))
+                .transpose()?;
+            attachments.extend(
+                response
+                    .results
+                    .into_iter()
+                    .map(PageAttachment::from_v2_response),
+            );
         }
         Ok(attachments)
     }
@@ -638,12 +708,10 @@ impl Page {
         let (html, body_storage, body_export, editor2) = response.body.map_or_else(
             || (String::new(), String::new(), String::new(), String::new()),
             |body| {
-                let body_storage = body
-                    .storage
-                    .map_or_else(String::new, |storage| storage.value);
-                let html = body
-                    .view
-                    .map_or_else(|| body_storage.clone(), |view| view.value);
+                let storage = body.storage.map(|storage| storage.value);
+                let view = body.view.map(|view| view.value);
+                let body_storage = storage.unwrap_or_default();
+                let html = view.unwrap_or_else(|| body_storage.clone());
                 let body_export = body
                     .export_view
                     .map_or_else(String::new, |export_view| export_view.value);
@@ -751,6 +819,54 @@ impl PageAttachment {
             download_path: links.and_then(|links| links.download),
         }
     }
+
+    fn from_v2_response(response: AttachmentV2Response) -> Self {
+        let download_path = response
+            .download_link
+            .filter(|link| !link.is_empty())
+            .or_else(|| response.links.and_then(|links| links.download));
+        Self {
+            id: response.id,
+            file_id: response.file_id.unwrap_or_default(),
+            title: response.title,
+            version: response.version.map(|version| version.number),
+            media_type: response.media_type.unwrap_or_default(),
+            comment: response.comment.unwrap_or_default(),
+            download_path,
+        }
+    }
+
+    fn lacks_attachment_details(&self) -> bool {
+        self.file_id.is_empty()
+            && self.media_type.is_empty()
+            && self.comment.is_empty()
+            && self.download_path.is_none()
+    }
+}
+
+fn page_requires_attachment_lookup(page: &Page) -> bool {
+    page.attachments
+        .iter()
+        .any(PageAttachment::lacks_attachment_details)
+        || (page.attachments.is_empty() && page_body_references_attachments(page))
+}
+
+fn page_body_references_attachments(page: &Page) -> bool {
+    [
+        page.html.as_str(),
+        page.body_storage.as_str(),
+        page.body_export.as_str(),
+        page.editor2.as_str(),
+    ]
+    .iter()
+    .any(|source| {
+        source.contains(r#"data-linked-resource-type="attachment""#)
+            || source.contains(r#"data-macro-name="drawio""#)
+            || source.contains(r#"data-macro-name="inc-drawio""#)
+            || source.contains(r#"ac:name="drawio""#)
+            || source.contains(r#"ac:name="inc-drawio""#)
+            || source.contains(r#"ac:name="draw.io""#)
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1189,6 +1305,28 @@ struct AttachmentResponse {
     metadata: Option<AttachmentMetadata>,
     #[serde(default)]
     extensions: Option<AttachmentExtensions>,
+    #[serde(
+        default,
+        rename = "_links",
+        deserialize_with = "deserialize_optional_links"
+    )]
+    links: Option<Links>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AttachmentV2Response {
+    id: String,
+    title: String,
+    #[serde(default)]
+    version: Option<Version>,
+    #[serde(default, rename = "mediaType")]
+    media_type: Option<String>,
+    #[serde(default)]
+    comment: Option<String>,
+    #[serde(default, rename = "fileId")]
+    file_id: Option<String>,
+    #[serde(default, rename = "downloadLink")]
+    download_link: Option<String>,
     #[serde(
         default,
         rename = "_links",

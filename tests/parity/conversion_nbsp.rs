@@ -108,6 +108,28 @@ fn mixed_regular_whitespace_still_converts_normally() {
 }
 
 #[test]
+fn inline_style_modifiers_are_spaced_from_adjacent_text_and_trimmed() {
+    let cases = [
+        ("word<em> italic </em>tail", "word *italic* tail"),
+        ("word<em>italic</em>tail", "word *italic* tail"),
+        ("word<strong> bold </strong>tail", "word **bold** tail"),
+        ("word<strong>bold</strong>tail", "word **bold** tail"),
+        ("word<i> italic </i>tail", "word *italic* tail"),
+        ("word<i>italic</i>tail", "word *italic* tail"),
+        ("word<b> bold </b>tail", "word **bold** tail"),
+        ("word<b>bold</b>tail", "word **bold** tail"),
+        ("word<code> code </code>tail", "word `code` tail"),
+        ("word<code>code</code>tail", "word `code` tail"),
+    ];
+
+    for (html, expected) in cases {
+        let out = storage_body_to_markdown(html);
+
+        assert_eq!(out, expected, "{html}");
+    }
+}
+
+#[test]
 fn normalize_unicode_whitespace_replaces_nbsp() {
     let out = normalize_unicode_whitespace("\u{a0}text\u{a0}");
 

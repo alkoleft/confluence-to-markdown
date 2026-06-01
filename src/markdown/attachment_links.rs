@@ -105,7 +105,7 @@ pub fn replace_placeholders<'a>(
     }
 
     let mut output = markdown.to_string();
-    for (index, replacement) in preprocessed.replacements.iter().enumerate() {
+    for (index, replacement) in preprocessed.replacements.iter().enumerate().rev() {
         let placeholder = format!("{}{index}__", preprocessed.placeholder_prefix);
         output = replace_placeholder(&output, &placeholder, replacement);
     }

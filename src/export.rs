@@ -16,10 +16,12 @@ use crate::export_state::lockfile::{
 use crate::export_state::utilities::{
     FilenameSanitizationOptions, parse_encode_setting, sanitize_filename_with_encode_map,
 };
+use crate::logging::Logger;
 use crate::markdown::{
     AttachmentHrefStyle, AttachmentLinkOptions, AttachmentLinkTarget, ConfluenceUrlFrontmatterMode,
-    MarkdownConversionOptions, PageLinkOptions, PageMarkdownOptions, PagePropertiesFormat,
-    PagePropertiesReportFormat, PagePropertiesReportOptions,
+    DrawioDiagramOptions, DrawioDiagramTarget, MarkdownConversionOptions, PageLinkOptions,
+    PageMarkdownOptions, PagePropertiesFormat, PagePropertiesReportFormat,
+    PagePropertiesReportOptions, load_and_parse_drawio_with_links,
     render_page_markdown_with_options_and_marker_capture, storage_body_to_markdown,
 };
 use crate::output::save_file;
@@ -27,6 +29,7 @@ use crate::output::save_file;
 const EXPORT_PATH_SEGMENT_ENCODING: &str =
     r#""<":"_",">":"_",":":"_","\"":"_","/":"_","\\":"_","|":"_","?":"_","*":"_","[":"_","]":"_""#;
 const CQL_EXISTENCE_CHECK_BATCH_SIZE: usize = 25;
+const DRAWIO_LOG_TARGET: &str = "confluence_to_markdown::export::drawio";
 
 #[derive(Debug)]
 pub enum ExportScope {
@@ -52,6 +55,31 @@ pub async fn export(
     config: &AppConfig,
     scope: ExportScope,
 ) -> Result<ExportStats> {
+    let mut logger = None;
+    export_inner(client, config, scope, &mut logger).await
+}
+
+/// Export all pages in the requested scope and write detailed records to the supplied logger.
+///
+/// # Errors
+///
+/// Returns an error when page discovery fails. Per-page filesystem failures are counted in the
+/// returned stats and reported to stderr so other pages can continue exporting.
+pub async fn export_with_logger(
+    client: &ConfluenceClient,
+    config: &AppConfig,
+    scope: ExportScope,
+    logger: &mut Logger,
+) -> Result<ExportStats> {
+    export_inner(client, config, scope, &mut Some(logger)).await
+}
+
+async fn export_inner(
+    client: &ConfluenceClient,
+    config: &AppConfig,
+    scope: ExportScope,
+    logger: &mut Option<&mut Logger>,
+) -> Result<ExportStats> {
     let mut stats = ExportStats::default();
     let pages = resolve_pages(client, scope).await?;
     let path_renderer = ExportPathRenderer::new(
@@ -62,8 +90,15 @@ pub async fn export(
         LockfileManager::init(&config.export.output_path, &config.export.lockfile_name);
 
     for page in pages {
-        match export_page_with_path_renderer(client, config, &page, &path_renderer, &mut lockfile)
-            .await
+        match export_page_with_path_renderer(
+            client,
+            config,
+            &page,
+            &path_renderer,
+            &mut lockfile,
+            logger,
+        )
+        .await
         {
             Ok(true) => stats.exported += 1,
             Ok(false) => {}
@@ -180,15 +215,16 @@ async fn export_page_with_path_renderer(
     page: &Page,
     path_renderer: &ExportPathRenderer<'_>,
     lockfile: &mut LockfileManager,
+    logger: &mut Option<&mut Logger>,
 ) -> Result<bool> {
-    let rendered = render_page_export(config, page, path_renderer)?;
+    let rendered = render_page_export(config, page, path_renderer, logger)?;
     let lock_record = page_lock_record(page, &rendered.relative_path);
     if config.export.skip_unchanged && !lockfile.should_export(&lock_record) {
         lockfile.mark_seen_pages([lock_record.key()]);
         return Ok(false);
     }
 
-    write_rendered_page(client, config, page, &rendered).await?;
+    write_rendered_page(client, config, page, &rendered, logger).await?;
     lockfile.stage_page(&lock_record, attachment_lock_entries(&rendered.attachments));
     Ok(true)
 }
@@ -198,14 +234,21 @@ async fn write_rendered_page(
     config: &AppConfig,
     page: &Page,
     rendered: &RenderedPageExport<'_>,
+    logger: &mut Option<&mut Logger>,
 ) -> Result<()> {
     for attachment in &rendered.attachments {
         let path = config.export.output_path.join(&attachment.relative_path);
         write_attachment_file(client, page, attachment, &path).await?;
     }
+    let markdown = apply_drawio_replacements(
+        config,
+        &rendered.markdown,
+        &rendered.drawio_diagrams,
+        logger,
+    )?;
     save_file(
         config.export.output_path.join(&rendered.relative_path),
-        &rendered.markdown,
+        &markdown,
     )?;
     write_comments_sidecar(client, config, page, rendered).await?;
     Ok(())
@@ -361,6 +404,50 @@ fn attachment_lock_entries(
         .collect()
 }
 
+fn apply_drawio_replacements(
+    config: &AppConfig,
+    markdown: &str,
+    diagrams: &[RenderedDrawioDiagram],
+    logger: &mut Option<&mut Logger>,
+) -> Result<String> {
+    let mut output = markdown.to_string();
+    for diagram in diagrams {
+        let path = config
+            .export
+            .output_path
+            .join(&diagram.source_relative_path);
+        log_drawio_debug(
+            logger,
+            format!(
+                "rendering draw.io diagram '{}' from '{}' with source href '{}'",
+                diagram.diagram_name,
+                path.display(),
+                diagram.source_href
+            ),
+        );
+        let rendered = load_and_parse_drawio_with_links(
+            &path,
+            diagram.preview_href.as_deref(),
+            &diagram.source_href,
+        )
+        .with_context(|| format!("failed to render draw.io attachment '{}'", path.display()))?;
+        let render_mode = if rendered.starts_with("```mermaid") {
+            "mermaid"
+        } else {
+            "source-link"
+        };
+        log_drawio_debug(
+            logger,
+            format!(
+                "rendered draw.io diagram '{}' as {render_mode}",
+                diagram.diagram_name
+            ),
+        );
+        output = output.replace(&diagram.placeholder, &rendered);
+    }
+    Ok(output)
+}
+
 fn temporary_output_path(path: &Path) -> PathBuf {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -378,7 +465,8 @@ fn export_page_without_attachments(
     page: &Page,
     path_renderer: &ExportPathRenderer<'_>,
 ) -> Result<()> {
-    let rendered = render_page_export(config, page, path_renderer)?;
+    let mut logger = None;
+    let rendered = render_page_export(config, page, path_renderer, &mut logger)?;
     if !rendered.attachments.is_empty() {
         anyhow::bail!("test export helper cannot write attachments without a Confluence client");
     }
@@ -393,50 +481,11 @@ fn render_page_export<'a>(
     config: &AppConfig,
     page: &'a Page,
     path_renderer: &ExportPathRenderer<'_>,
+    logger: &mut Option<&mut Logger>,
 ) -> Result<RenderedPageExport<'a>> {
-    let page_properties_format =
-        PagePropertiesFormat::from_config_value(&config.export.page_properties_format)
-            .with_context(|| {
-                format!(
-                    "unsupported export.page_properties_format '{}'",
-                    config.export.page_properties_format
-                )
-            })?;
-    let confluence_url_mode = ConfluenceUrlFrontmatterMode::from_config_value(
-        &config.export.confluence_url_in_frontmatter,
-    )
-    .with_context(|| {
-        format!(
-            "unsupported export.confluence_url_in_frontmatter '{}'",
-            config.export.confluence_url_in_frontmatter
-        )
-    })?;
-    let page_properties_report_format =
-        PagePropertiesReportFormat::from_config_value(&config.export.page_properties_report_format)
-            .with_context(|| {
-                format!(
-                    "unsupported export.page_properties_report_format '{}'",
-                    config.export.page_properties_report_format
-                )
-            })?;
-    let attachments_export_mode = AttachmentsExportMode::from_config_value(
-        &config.export.attachments_export,
-    )
-    .with_context(|| {
-        format!(
-            "unsupported export.attachments_export '{}'",
-            config.export.attachments_export
-        )
-    })?;
-    let comments_mode = CommentsExportMode::from_config_value(&config.export.comments_export)
-        .with_context(|| {
-            format!(
-                "unsupported export.comments_export '{}'",
-                config.export.comments_export
-            )
-        })?;
+    let modes = export_render_modes(config)?;
     let relative_path = path_renderer.render(page);
-    let attachments = attachment_exports(config, page, attachments_export_mode)?;
+    let attachments = attachment_exports(config, page, modes.attachments_export, logger)?;
     let link_targets = attachment_link_targets(config, page)?;
     let attachment_href_style = if link_targets.is_empty() {
         AttachmentHrefStyle::Relative
@@ -459,21 +508,38 @@ fn render_page_export<'a>(
             export_path: &attachment.export_path,
         })
         .collect::<Vec<_>>();
+    let drawio_diagrams = drawio_diagram_replacements(
+        page,
+        &relative_path,
+        &attachments,
+        attachment_href_style,
+        logger,
+    );
+    let drawio_targets = drawio_diagrams
+        .iter()
+        .map(|diagram| DrawioDiagramTarget {
+            diagram_name: &diagram.diagram_name,
+            replacement: &diagram.placeholder,
+        })
+        .collect::<Vec<_>>();
     let rendered_markdown = render_page_markdown_with_options_and_marker_capture(
         page,
         PageMarkdownOptions {
             include_document_title: config.export.include_document_title,
-            page_properties_format,
+            page_properties_format: modes.page_properties,
             page_properties_report: PagePropertiesReportOptions {
-                format: page_properties_report_format,
+                format: modes.page_properties_report,
                 source_path: relative_path.to_str(),
                 rendered_html: Some(&page.body_export),
             },
-            confluence_url_mode,
+            confluence_url_mode: modes.confluence_url,
             include_page_metadata: config.export.page_metadata_in_frontmatter,
             conversion: MarkdownConversionOptions {
                 image_captions: config.export.image_captions,
                 ..MarkdownConversionOptions::default()
+            },
+            drawio_diagrams: DrawioDiagramOptions {
+                targets: &drawio_targets,
             },
             page_links: PageLinkOptions::disabled(),
             attachment_links: AttachmentLinkOptions {
@@ -483,14 +549,72 @@ fn render_page_export<'a>(
                 targets: &targets,
             },
         },
-        comments_mode.includes_inline(),
+        modes.comments.includes_inline(),
     );
     Ok(RenderedPageExport {
         relative_path,
         markdown: rendered_markdown.markdown,
         inline_comment_markers: rendered_markdown.inline_comment_markers,
-        comments_mode,
+        comments_mode: modes.comments,
         attachments,
+        drawio_diagrams,
+    })
+}
+
+#[derive(Clone, Copy)]
+struct ExportRenderModes {
+    page_properties: PagePropertiesFormat,
+    page_properties_report: PagePropertiesReportFormat,
+    confluence_url: ConfluenceUrlFrontmatterMode,
+    attachments_export: AttachmentsExportMode,
+    comments: CommentsExportMode,
+}
+
+fn export_render_modes(config: &AppConfig) -> Result<ExportRenderModes> {
+    Ok(ExportRenderModes {
+        page_properties: PagePropertiesFormat::from_config_value(
+            &config.export.page_properties_format,
+        )
+        .with_context(|| {
+            format!(
+                "unsupported export.page_properties_format '{}'",
+                config.export.page_properties_format
+            )
+        })?,
+        page_properties_report: PagePropertiesReportFormat::from_config_value(
+            &config.export.page_properties_report_format,
+        )
+        .with_context(|| {
+            format!(
+                "unsupported export.page_properties_report_format '{}'",
+                config.export.page_properties_report_format
+            )
+        })?,
+        confluence_url: ConfluenceUrlFrontmatterMode::from_config_value(
+            &config.export.confluence_url_in_frontmatter,
+        )
+        .with_context(|| {
+            format!(
+                "unsupported export.confluence_url_in_frontmatter '{}'",
+                config.export.confluence_url_in_frontmatter
+            )
+        })?,
+        attachments_export: AttachmentsExportMode::from_config_value(
+            &config.export.attachments_export,
+        )
+        .with_context(|| {
+            format!(
+                "unsupported export.attachments_export '{}'",
+                config.export.attachments_export
+            )
+        })?,
+        comments: CommentsExportMode::from_config_value(&config.export.comments_export)
+            .with_context(|| {
+                format!(
+                    "unsupported export.comments_export '{}'",
+                    config.export.comments_export
+                )
+            })?,
     })
 }
 
@@ -500,12 +624,21 @@ struct RenderedPageExport<'a> {
     inline_comment_markers: BTreeMap<String, String>,
     comments_mode: CommentsExportMode,
     attachments: Vec<RenderedAttachment<'a>>,
+    drawio_diagrams: Vec<RenderedDrawioDiagram>,
 }
 
 struct RenderedAttachment<'a> {
     attachment: &'a PageAttachment,
     relative_path: PathBuf,
     export_path: String,
+}
+
+struct RenderedDrawioDiagram {
+    diagram_name: String,
+    placeholder: String,
+    source_relative_path: PathBuf,
+    source_href: String,
+    preview_href: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -705,6 +838,7 @@ fn attachment_exports<'a>(
     config: &AppConfig,
     page: &'a Page,
     mode: AttachmentsExportMode,
+    logger: &mut Option<&mut Logger>,
 ) -> Result<Vec<RenderedAttachment<'a>>> {
     let attachment_refs = page
         .attachments
@@ -720,6 +854,11 @@ fn attachment_exports<'a>(
         &page.body_export,
         &attachment_refs,
     );
+    let selected = if matches!(mode, AttachmentsExportMode::Disabled) {
+        selected
+    } else {
+        with_referenced_drawio_attachments(page, selected, logger)
+    };
     selected
         .into_iter()
         .filter_map(|reference| {
@@ -733,6 +872,88 @@ fn attachment_exports<'a>(
                 .map(|attachment| rendered_attachment(config, page, attachment))
         })
         .collect()
+}
+
+fn with_referenced_drawio_attachments<'a>(
+    page: &'a Page,
+    mut selected: Vec<AttachmentReference<'a>>,
+    logger: &mut Option<&mut Logger>,
+) -> Vec<AttachmentReference<'a>> {
+    let diagram_names = drawio_diagram_names_for_page(page);
+    let has_drawio_macro = page_has_drawio_macro(page);
+    if diagram_names.is_empty() && !has_drawio_macro {
+        return selected;
+    }
+    log_drawio_debug(
+        logger,
+        format!(
+            "page '{}' has draw.io macro; diagram_names=[{}], attachments={}",
+            page.title,
+            diagram_names.join(", "),
+            page.attachments.len()
+        ),
+    );
+
+    let diagram_keys = diagram_names
+        .iter()
+        .map(|name| drawio_name_key(name))
+        .collect::<BTreeSet<_>>();
+    let selected_source_keys = page
+        .attachments
+        .iter()
+        .filter(|attachment| is_drawio_source_attachment(attachment))
+        .filter(|attachment| {
+            diagram_keys.is_empty() || diagram_keys.contains(&drawio_name_key(&attachment.title))
+        })
+        .map(|attachment| drawio_name_key(&attachment.title))
+        .collect::<BTreeSet<_>>();
+
+    for attachment in &page.attachments {
+        let is_source = if diagram_names.is_empty() {
+            is_drawio_source_attachment(attachment)
+                && selected_source_keys.contains(&drawio_name_key(&attachment.title))
+        } else {
+            diagram_names
+                .iter()
+                .any(|diagram_name| drawio_source_matches_diagram(attachment, diagram_name))
+        };
+        let is_preview = if diagram_names.is_empty() {
+            drawio_looks_like_preview_attachment(attachment)
+                && selected_source_keys.contains(&drawio_name_key(&attachment.title))
+        } else {
+            diagram_names
+                .iter()
+                .any(|diagram_name| drawio_preview_matches_diagram(attachment, diagram_name))
+        };
+        if is_source || is_preview {
+            log_drawio_debug(
+                logger,
+                format!(
+                    "selected draw.io {} attachment '{}' (id='{}', file_id='{}') for page '{}'",
+                    if is_source { "source" } else { "preview" },
+                    attachment.title,
+                    attachment.id,
+                    attachment.file_id,
+                    page.title
+                ),
+            );
+            push_unique_attachment_ref(
+                &mut selected,
+                AttachmentReference::new(&attachment.id, &attachment.file_id, &attachment.title),
+            );
+        }
+    }
+
+    selected
+}
+
+fn push_unique_attachment_ref<'a>(
+    selected: &mut Vec<AttachmentReference<'a>>,
+    reference: AttachmentReference<'a>,
+) {
+    if !selected.contains(&reference) {
+        selected.push(reference);
+    }
 }
 
 fn attachment_link_targets<'a>(
@@ -772,6 +993,335 @@ fn rendered_attachment<'a>(
         relative_path,
         export_path,
     })
+}
+
+fn drawio_diagram_replacements(
+    page: &Page,
+    relative_path: &Path,
+    attachments: &[RenderedAttachment<'_>],
+    href_style: AttachmentHrefStyle,
+    logger: &mut Option<&mut Logger>,
+) -> Vec<RenderedDrawioDiagram> {
+    let diagram_names = drawio_diagram_names_for_page(page);
+    if diagram_names.is_empty() && !page_has_drawio_macro(page) {
+        return Vec::new();
+    }
+    let mut replacements = Vec::new();
+    if !diagram_names.is_empty() {
+        for diagram_name in diagram_names {
+            let Some(attachment) = attachments.iter().find(|attachment| {
+                drawio_source_matches_diagram(attachment.attachment, &diagram_name)
+            }) else {
+                log_drawio_warning(
+                    logger,
+                    format!(
+                        "draw.io source attachment not found for diagram '{}' on page '{}'",
+                        diagram_name, page.title
+                    ),
+                );
+                continue;
+            };
+            push_drawio_replacement(
+                &mut replacements,
+                diagram_name,
+                attachment,
+                attachments,
+                relative_path,
+                href_style,
+                logger,
+            );
+        }
+        return replacements;
+    }
+
+    for attachment in attachments
+        .iter()
+        .filter(|attachment| is_drawio_source_attachment(attachment.attachment))
+    {
+        push_drawio_replacement(
+            &mut replacements,
+            attachment.attachment.title.clone(),
+            attachment,
+            attachments,
+            relative_path,
+            href_style,
+            logger,
+        );
+    }
+
+    replacements
+}
+
+fn push_drawio_replacement(
+    replacements: &mut Vec<RenderedDrawioDiagram>,
+    diagram_name: String,
+    attachment: &RenderedAttachment<'_>,
+    attachments: &[RenderedAttachment<'_>],
+    relative_path: &Path,
+    href_style: AttachmentHrefStyle,
+    logger: &mut Option<&mut Logger>,
+) {
+    let preview = matching_drawio_preview(&diagram_name, attachments);
+    let preview_href = preview
+        .map(|preview| drawio_attachment_href(&preview.export_path, href_style, relative_path));
+    log_drawio_debug(
+        logger,
+        format!(
+            "draw.io diagram '{}' uses source '{}' -> href '{}'",
+            diagram_name, attachment.attachment.title, attachment.export_path
+        ),
+    );
+    match preview {
+        Some(preview) => log_drawio_debug(
+            logger,
+            format!(
+                "draw.io diagram '{}' uses preview '{}' -> href '{}'",
+                diagram_name, preview.attachment.title, preview.export_path
+            ),
+        ),
+        None => log_drawio_debug(
+            logger,
+            format!("draw.io preview attachment not found for diagram '{diagram_name}'"),
+        ),
+    }
+    replacements.push(RenderedDrawioDiagram {
+        diagram_name,
+        placeholder: drawio_placeholder(replacements.len()),
+        source_relative_path: attachment.relative_path.clone(),
+        source_href: drawio_attachment_href(&attachment.export_path, href_style, relative_path),
+        preview_href,
+    });
+}
+
+fn matching_drawio_preview<'a>(
+    diagram_name: &str,
+    attachments: &'a [RenderedAttachment<'_>],
+) -> Option<&'a RenderedAttachment<'a>> {
+    attachments
+        .iter()
+        .find(|attachment| drawio_preview_matches_diagram(attachment.attachment, diagram_name))
+}
+
+fn drawio_placeholder(index: usize) -> String {
+    format!("CTM_DRAWIO_ATTACHMENT_PLACEHOLDER_{index}__")
+}
+
+fn drawio_attachment_href(
+    export_path: &str,
+    href_style: AttachmentHrefStyle,
+    source_path: &Path,
+) -> String {
+    let href = match href_style {
+        AttachmentHrefStyle::Absolute => format!("/{}", export_path.trim_start_matches('/')),
+        AttachmentHrefStyle::Relative => relative_attachment_href(export_path, source_path),
+        AttachmentHrefStyle::Wiki => Path::new(export_path)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(export_path)
+            .to_string(),
+    };
+    href.replace(' ', "%20")
+}
+
+fn relative_attachment_href(target_path: &str, source_path: &Path) -> String {
+    let source_parent = source_path.parent().unwrap_or_else(|| Path::new(""));
+    let target_components = normal_path_components(Path::new(target_path));
+    let base_components = normal_path_components(source_parent);
+    let common = target_components
+        .iter()
+        .zip(&base_components)
+        .take_while(|(left, right)| left == right)
+        .count();
+
+    let mut parts = Vec::new();
+    parts.extend(std::iter::repeat_n(
+        "..".to_string(),
+        base_components.len() - common,
+    ));
+    parts.extend(target_components[common..].iter().cloned());
+    if parts.is_empty() {
+        ".".to_string()
+    } else {
+        parts.join("/")
+    }
+}
+
+fn normal_path_components(path: &Path) -> Vec<String> {
+    path.components()
+        .filter_map(|component| match component {
+            std::path::Component::Normal(value) => value.to_str().map(ToOwned::to_owned),
+            _ => None,
+        })
+        .collect()
+}
+
+fn page_has_drawio_macro(page: &Page) -> bool {
+    [
+        page.html.as_str(),
+        page.body_storage.as_str(),
+        page.editor2.as_str(),
+    ]
+    .iter()
+    .any(|source| {
+        source.contains(r#"data-macro-name="drawio""#)
+            || source.contains(r#"data-macro-name="inc-drawio""#)
+            || source.contains(r#"ac:name="drawio""#)
+            || source.contains(r#"ac:name="inc-drawio""#)
+            || source.contains(r#"ac:name="draw.io""#)
+    })
+}
+
+fn drawio_diagram_names_for_page(page: &Page) -> Vec<String> {
+    drawio_diagram_names_from_source(&page.body_storage)
+        .into_iter()
+        .chain(drawio_diagram_names_from_source(&page.editor2))
+        .collect()
+}
+
+fn drawio_diagram_names_from_source(source: &str) -> Vec<String> {
+    structured_macro_blocks(source)
+        .into_iter()
+        .filter_map(|block| {
+            let name = macro_attr_value(block.opening_tag, "ac:name")
+                .or_else(|| macro_attr_value(block.opening_tag, "name"))?;
+            if !matches!(name.as_str(), "drawio" | "inc-drawio" | "draw.io") {
+                return None;
+            }
+            macro_parameter_text(block.body, "diagramName")
+                .or_else(|| macro_parameter_text(block.body, "diagramDisplayName"))
+                .filter(|value| !value.is_empty())
+        })
+        .collect()
+}
+
+fn is_drawio_source_attachment(attachment: &PageAttachment) -> bool {
+    attachment.media_type == "application/vnd.jgraph.mxfile"
+        || title_has_extension(&attachment.title, "drawio")
+}
+
+fn drawio_source_matches_diagram(attachment: &PageAttachment, diagram_name: &str) -> bool {
+    let title = attachment.title.trim();
+    let diagram_name = diagram_name.trim();
+    if title.eq_ignore_ascii_case(diagram_name) {
+        return true;
+    }
+    if format!("{title}.drawio").eq_ignore_ascii_case(diagram_name) {
+        return true;
+    }
+    if format!("{diagram_name}.drawio").eq_ignore_ascii_case(title) {
+        return true;
+    }
+    is_drawio_source_attachment(attachment)
+        && drawio_name_key(title) == drawio_name_key(diagram_name)
+}
+
+fn drawio_preview_matches_diagram(attachment: &PageAttachment, diagram_name: &str) -> bool {
+    if !drawio_looks_like_preview_attachment(attachment) {
+        return false;
+    }
+    let Some(preview_stem) = strip_title_extension(&attachment.title, "png") else {
+        return false;
+    };
+    let diagram_name = diagram_name.trim();
+    preview_stem.eq_ignore_ascii_case(diagram_name)
+        || drawio_name_key(preview_stem) == drawio_name_key(diagram_name)
+}
+
+fn drawio_looks_like_preview_attachment(attachment: &PageAttachment) -> bool {
+    attachment.media_type == "image/png" || title_has_extension(&attachment.title, "png")
+}
+
+fn drawio_name_key(title: &str) -> String {
+    let normalized = title.trim().to_ascii_lowercase();
+    normalized
+        .trim_end_matches(".drawio.png")
+        .trim_end_matches(".drawio")
+        .trim_end_matches(".png")
+        .to_string()
+}
+
+fn title_has_extension(title: &str, extension: &str) -> bool {
+    std::path::Path::new(title)
+        .extension()
+        .is_some_and(|actual| actual.eq_ignore_ascii_case(extension))
+}
+
+fn strip_title_extension<'a>(title: &'a str, extension: &str) -> Option<&'a str> {
+    let title = title.trim();
+    let extension_with_dot = format!(".{extension}");
+    (title.len() > extension_with_dot.len()
+        && title[title.len() - extension_with_dot.len()..]
+            .eq_ignore_ascii_case(&extension_with_dot))
+    .then(|| &title[..title.len() - extension_with_dot.len()])
+}
+
+fn log_drawio_debug(logger: &mut Option<&mut Logger>, message: impl AsRef<str>) {
+    if let Some(logger) = logger.as_deref_mut() {
+        let _ = logger.debug(DRAWIO_LOG_TARGET, message.as_ref());
+    }
+}
+
+fn log_drawio_warning(logger: &mut Option<&mut Logger>, message: impl AsRef<str>) {
+    if let Some(logger) = logger.as_deref_mut() {
+        let _ = logger.warning(DRAWIO_LOG_TARGET, message.as_ref());
+    }
+}
+
+struct MacroBlock<'a> {
+    opening_tag: &'a str,
+    body: &'a str,
+}
+
+fn structured_macro_blocks(source: &str) -> Vec<MacroBlock<'_>> {
+    let mut blocks = Vec::new();
+    let mut offset = 0;
+    while let Some(relative_start) = source[offset..].find("<ac:structured-macro") {
+        let start = offset + relative_start;
+        let Some(relative_tag_end) = source[start..].find('>') else {
+            break;
+        };
+        let tag_end = start + relative_tag_end + 1;
+        let Some(relative_end) = source[tag_end..].find("</ac:structured-macro>") else {
+            break;
+        };
+        let end = tag_end + relative_end + "</ac:structured-macro>".len();
+        blocks.push(MacroBlock {
+            opening_tag: &source[start..tag_end],
+            body: &source[start..end],
+        });
+        offset = end;
+    }
+    blocks
+}
+
+fn macro_parameter_text(block: &str, name: &str) -> Option<String> {
+    let needle = format!(r#"<ac:parameter ac:name="{name}">"#);
+    let start = block.find(&needle)? + needle.len();
+    let end = block[start..].find("</ac:parameter>")? + start;
+    Some(unescape_html(block[start..end].trim()))
+}
+
+fn macro_attr_value(tag: &str, name: &str) -> Option<String> {
+    for quote in ['"', '\''] {
+        let needle = format!("{name}={quote}");
+        if let Some(start) = tag.find(&needle) {
+            let value_start = start + needle.len();
+            let value_end = tag[value_start..].find(quote)? + value_start;
+            return Some(unescape_html(&tag[value_start..value_end]));
+        }
+    }
+    None
+}
+
+fn unescape_html(value: &str) -> String {
+    value
+        .replace("&quot;", "\"")
+        .replace("&#34;", "\"")
+        .replace("&apos;", "'")
+        .replace("&#39;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
 }
 
 struct ExportPathRenderer<'a> {
@@ -875,9 +1425,12 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use crate::config::AppConfig;
-    use crate::confluence::{Page, PageMetadata};
+    use crate::confluence::{Page, PageAttachment, PageMetadata};
 
-    use super::{export_page, render_page_path};
+    use super::{
+        RenderedAttachment, drawio_preview_matches_diagram, drawio_source_matches_diagram,
+        export_page, is_drawio_source_attachment, matching_drawio_preview, render_page_path,
+    };
 
     #[test]
     fn renders_basic_page_path() {
@@ -1033,6 +1586,100 @@ mod tests {
         let _ = fs::remove_dir_all(&output_path);
         assert!(markdown.contains("![]("), "{markdown}");
         assert!(markdown.contains("*My Caption*"), "{markdown}");
+    }
+
+    #[test]
+    fn drawio_preview_matching_uses_diagram_name() {
+        let source = PageAttachment {
+            id: "source".to_string(),
+            file_id: "source-file".to_string(),
+            title: "storage-name.drawio".to_string(),
+            version: Some(1),
+            media_type: "application/vnd.jgraph.mxfile".to_string(),
+            comment: "draw.io diagram".to_string(),
+            download_path: None,
+        };
+        let preview = PageAttachment {
+            id: "preview".to_string(),
+            file_id: "preview-file".to_string(),
+            title: "Business Process.png".to_string(),
+            version: Some(1),
+            media_type: String::new(),
+            comment: String::new(),
+            download_path: None,
+        };
+        let attachments = vec![
+            RenderedAttachment {
+                attachment: &source,
+                relative_path: "attachments/source.drawio".into(),
+                export_path: "attachments/source.drawio".to_string(),
+            },
+            RenderedAttachment {
+                attachment: &preview,
+                relative_path: "attachments/preview.png".into(),
+                export_path: "attachments/preview.png".to_string(),
+            },
+        ];
+
+        let matched = matching_drawio_preview("Business Process", &attachments)
+            .expect("preview should match diagram name");
+
+        assert_eq!(matched.attachment.id, "preview");
+        assert!(
+            matching_drawio_preview(&source.title, &attachments).is_none(),
+            "source attachment title must not drive preview matching"
+        );
+    }
+
+    #[test]
+    fn drawio_attachment_matching_does_not_depend_on_comment() {
+        let source = PageAttachment {
+            id: "source".to_string(),
+            file_id: "source-file".to_string(),
+            title: "Business Process".to_string(),
+            version: Some(1),
+            media_type: "application/vnd.jgraph.mxfile".to_string(),
+            comment: "ordinary attachment".to_string(),
+            download_path: None,
+        };
+        let preview = PageAttachment {
+            id: "preview".to_string(),
+            file_id: "preview-file".to_string(),
+            title: "Business Process.png".to_string(),
+            version: Some(1),
+            media_type: "image/png".to_string(),
+            comment: "ordinary attachment".to_string(),
+            download_path: None,
+        };
+        let comment_only_source = PageAttachment {
+            id: "comment-source".to_string(),
+            file_id: "comment-source-file".to_string(),
+            title: "Business Process".to_string(),
+            version: Some(1),
+            media_type: String::new(),
+            comment: "draw.io diagram".to_string(),
+            download_path: None,
+        };
+        let comment_only_preview = PageAttachment {
+            id: "comment-preview".to_string(),
+            file_id: "comment-preview-file".to_string(),
+            title: "Business Process".to_string(),
+            version: Some(1),
+            media_type: String::new(),
+            comment: "draw.io preview".to_string(),
+            download_path: None,
+        };
+
+        assert!(drawio_source_matches_diagram(&source, "Business Process"));
+        assert!(drawio_preview_matches_diagram(&preview, "Business Process"));
+        assert!(
+            !is_drawio_source_attachment(&comment_only_source),
+            "draw.io source detection must ignore attachment comments"
+        );
+        assert!(
+            !drawio_preview_matches_diagram(&comment_only_preview, "Business Process"),
+            "draw.io preview detection must ignore attachment comments"
+        );
     }
 
     fn temp_export_dir(prefix: &str) -> std::path::PathBuf {

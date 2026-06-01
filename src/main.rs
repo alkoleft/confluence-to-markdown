@@ -3,7 +3,7 @@ use clap::Parser;
 use confluence_to_markdown::cli::{Cli, Command, ConfigCommand};
 use confluence_to_markdown::config::{AppConfig, CliOverrides, ConfigStore};
 use confluence_to_markdown::confluence::ConfluenceClient;
-use confluence_to_markdown::export::{ExportScope, export};
+use confluence_to_markdown::export::{ExportScope, export_with_logger};
 use confluence_to_markdown::logging::{Measurement, setup_logging};
 
 #[tokio::main]
@@ -59,7 +59,7 @@ async fn run_export(
     let mut logger = setup_logging(&config.export.log_level, log_path.as_deref())?;
     let measurement = Measurement::start(&mut logger, "Export")?;
     let client = ConfluenceClient::new(config.clone())?;
-    let export_result = export(&client, &config, scope).await;
+    let export_result = export_with_logger(&client, &config, scope, &mut logger).await;
     match export_result {
         Ok(stats) => {
             measurement.finish_success(&mut logger)?;

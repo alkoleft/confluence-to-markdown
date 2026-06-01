@@ -16,7 +16,8 @@ mod tables;
 
 pub use attachment_links::{AttachmentHrefStyle, AttachmentLinkOptions, AttachmentLinkTarget};
 pub use drawio::{
-    extract_mermaid_data, format_mermaid_markdown, load_and_parse_drawio, load_drawio_file,
+    extract_mermaid_data, format_drawio_markdown, format_mermaid_markdown, load_and_parse_drawio,
+    load_and_parse_drawio_with_links, load_and_parse_drawio_with_preview, load_drawio_file,
     parse_mermaid_json,
 };
 pub use image_captions::parse_image_captions;
@@ -69,6 +70,7 @@ pub struct PageMarkdownOptions<'a> {
     pub confluence_url_mode: ConfluenceUrlFrontmatterMode,
     pub include_page_metadata: bool,
     pub conversion: MarkdownConversionOptions,
+    pub drawio_diagrams: DrawioDiagramOptions<'a>,
     pub page_links: PageLinkOptions<'a>,
     pub attachment_links: AttachmentLinkOptions<'a>,
 }
@@ -87,9 +89,28 @@ impl PageMarkdownOptions<'_> {
             confluence_url_mode: ConfluenceUrlFrontmatterMode::None,
             include_page_metadata: true,
             conversion: MarkdownConversionOptions::default_enabled(),
+            drawio_diagrams: DrawioDiagramOptions::disabled(),
             page_links: PageLinkOptions::disabled(),
             attachment_links: AttachmentLinkOptions::disabled(),
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DrawioDiagramTarget<'a> {
+    pub diagram_name: &'a str,
+    pub replacement: &'a str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DrawioDiagramOptions<'a> {
+    pub targets: &'a [DrawioDiagramTarget<'a>],
+}
+
+impl DrawioDiagramOptions<'_> {
+    #[must_use]
+    pub const fn disabled() -> Self {
+        Self { targets: &[] }
     }
 }
 
@@ -205,10 +226,13 @@ pub fn render_page_markdown_with_options_and_marker_capture(
         &page_properties.html,
         &page.editor2,
         &page.body_storage,
-        IncludeMacroMode::Inline,
-        options.conversion,
-        options.page_links,
-        options.attachment_links,
+        StorageMarkdownPipelineOptions {
+            include_macro_mode: IncludeMacroMode::Inline,
+            conversion: options.conversion,
+            drawio_diagrams: options.drawio_diagrams,
+            page_links: options.page_links,
+            attachment_links: options.attachment_links,
+        },
     );
 
     let mut output = String::new();
@@ -495,10 +519,13 @@ pub fn storage_body_to_markdown_with_context_and_options(
         html,
         editor2,
         body_storage,
-        include_macro_mode,
-        conversion_options,
-        page_links,
-        AttachmentLinkOptions::disabled(),
+        StorageMarkdownPipelineOptions {
+            include_macro_mode,
+            conversion: conversion_options,
+            drawio_diagrams: DrawioDiagramOptions::disabled(),
+            page_links,
+            attachment_links: AttachmentLinkOptions::disabled(),
+        },
     )
 }
 
@@ -511,11 +538,23 @@ pub fn storage_body_to_markdown_with_attachment_links(
         html,
         "",
         "",
-        IncludeMacroMode::Inline,
-        MarkdownConversionOptions::default(),
-        PageLinkOptions::disabled(),
-        attachment_links,
+        StorageMarkdownPipelineOptions {
+            include_macro_mode: IncludeMacroMode::Inline,
+            conversion: MarkdownConversionOptions::default(),
+            drawio_diagrams: DrawioDiagramOptions::disabled(),
+            page_links: PageLinkOptions::disabled(),
+            attachment_links,
+        },
     )
+}
+
+#[derive(Clone, Copy)]
+struct StorageMarkdownPipelineOptions<'a> {
+    include_macro_mode: IncludeMacroMode,
+    conversion: MarkdownConversionOptions,
+    drawio_diagrams: DrawioDiagramOptions<'a>,
+    page_links: PageLinkOptions<'a>,
+    attachment_links: AttachmentLinkOptions<'a>,
 }
 
 #[must_use]
@@ -523,10 +562,7 @@ fn storage_body_to_markdown_with_context_options_and_attachment_links(
     html: &str,
     editor2: &str,
     body_storage: &str,
-    include_macro_mode: IncludeMacroMode,
-    conversion_options: MarkdownConversionOptions,
-    page_links: PageLinkOptions<'_>,
-    attachment_links: AttachmentLinkOptions<'_>,
+    pipeline_options: StorageMarkdownPipelineOptions<'_>,
 ) -> String {
     let options = MarkdownOptions::new()
         .include_links(true)
@@ -536,44 +572,67 @@ fn storage_body_to_markdown_with_context_options_and_attachment_links(
         .preserve_lists(true)
         .preserve_blockquotes(true);
 
-    let html = normalize_html_unicode_whitespace(html);
+    let storage_code_macros = preprocess_confluence_storage_code_macros(html);
+    let html = normalize_html_unicode_whitespace(&storage_code_macros.html);
     let html = preprocess_confluence_emoticons(&html);
-    let html = preprocess_confluence_include_macros(&html, editor2, include_macro_mode);
+    let html =
+        preprocess_confluence_include_macros(&html, editor2, pipeline_options.include_macro_mode);
     let html = preprocess_confluence_plantuml(&html, editor2, body_storage);
+    let html = preprocess_confluence_drawio(
+        &html,
+        editor2,
+        body_storage,
+        pipeline_options.drawio_diagrams,
+    );
     let html = preprocess_confluence_alerts(&html, editor2);
-    let image_captions =
-        image_captions::preprocess(&html, body_storage, conversion_options.image_captions);
+    let image_captions = image_captions::preprocess(
+        &html,
+        body_storage,
+        pipeline_options.conversion.image_captions,
+    );
     let html = image_captions.html.as_ref();
-    let attachment_links = attachment_links::preprocess(html, attachment_links);
+    let attachment_links = attachment_links::preprocess(html, pipeline_options.attachment_links);
     let html = attachment_links.html.as_ref();
-    let page_links = page_links::preprocess(html, page_links);
+    let page_links = page_links::preprocess(html, pipeline_options.page_links);
     let html = page_links.html.as_str();
     let rich_formatting = rich_formatting::preprocess(
         html,
         rich_formatting::Options {
-            enable_highlights: conversion_options.rich_formatting.enable_highlights,
-            enable_font_colors: conversion_options.rich_formatting.enable_font_colors,
-            enable_status_badges: conversion_options.rich_formatting.enable_status_badges,
+            enable_highlights: pipeline_options
+                .conversion
+                .rich_formatting
+                .enable_highlights,
+            enable_font_colors: pipeline_options
+                .conversion
+                .rich_formatting
+                .enable_font_colors,
+            enable_status_badges: pipeline_options
+                .conversion
+                .rich_formatting
+                .enable_status_badges,
         },
     );
     let html = rich_formatting.html.as_str();
-    let mut table_replacements = Vec::new();
-    let html = tables::preprocess(
+    let tables = tables::preprocess(
         html,
-        &mut table_replacements,
         tables::Options {
-            enable_cell_highlights: conversion_options.rich_formatting.enable_highlights
-                && conversion_options.tables.enable_cell_highlights,
+            enable_cell_highlights: pipeline_options
+                .conversion
+                .rich_formatting
+                .enable_highlights
+                && pipeline_options.conversion.tables.enable_cell_highlights,
         },
     );
+    let html = tables.html.as_str();
     let wrapped_html = format!("<div>{html}</div>");
     let markdown = html_to_markdown_with_options(&wrapped_html, &options);
-    let markdown = tables::replace_placeholders(markdown.trim(), &table_replacements);
+    let markdown = tables::replace_placeholders(markdown.trim(), &tables);
     let markdown = rich_formatting::replace_placeholders(&markdown, &rich_formatting);
     let markdown = page_links::replace_placeholders(&markdown, &page_links);
     let markdown = attachment_links::replace_placeholders(&markdown, &attachment_links);
     let markdown = image_captions::replace_placeholders(&markdown, &image_captions);
-    rich_formatting::escape_plain_square_brackets(markdown.as_ref())
+    let markdown = replace_storage_code_macro_placeholders(markdown.as_ref(), &storage_code_macros);
+    rich_formatting::escape_plain_square_brackets(&markdown)
 }
 
 #[must_use]
@@ -599,27 +658,27 @@ fn normalize_html_unicode_whitespace(html: &str) -> String {
 }
 
 fn move_inline_boundary_spaces(html: &str) -> String {
-    const INLINE_SELECTOR: &str = "em, strong, code, i, b";
+    const INLINE_SELECTOR: &str = "em, strong, code, i, b, del, s, strike, u";
 
     let document = Document::fragment(html);
     let nodes = document.select(INLINE_SELECTOR).nodes().to_vec();
-    for node in nodes {
+    for node in nodes.into_iter().rev() {
         let Some(tag_name) = inline_whitespace_tag_name(&node) else {
             continue;
         };
         let inner = node.inner_html().to_string();
-        let leading_spaces = inner.len() - inner.trim_start_matches(' ').len();
-        let without_trailing = inner.trim_end_matches(' ');
-        let trailing_spaces = inner.len() - without_trailing.len();
-        if leading_spaces == 0 && trailing_spaces == 0 {
+        let trimmed_inner = trim_inline_boundary_html(&inner);
+        let leading_space = previous_sibling_ends_with_non_whitespace(&node);
+        let trailing_space = next_sibling_starts_with_non_whitespace(&node);
+        if trimmed_inner == inner && !leading_space && !trailing_space {
             continue;
         }
 
         let replacement = format!(
             "{}<{tag_name}>{}</{tag_name}>{}",
-            " ".repeat(leading_spaces),
-            inner.trim_matches(' '),
-            " ".repeat(trailing_spaces)
+            if leading_space { " " } else { "" },
+            trimmed_inner,
+            if trailing_space { " " } else { "" }
         );
         node.replace_with_html(replacement);
     }
@@ -627,13 +686,154 @@ fn move_inline_boundary_spaces(html: &str) -> String {
 }
 
 fn inline_whitespace_tag_name(node: &dom_query::Node<'_>) -> Option<&'static str> {
-    ["em", "strong", "code", "i", "b"]
+    ["em", "strong", "code", "i", "b", "del", "s", "strike", "u"]
         .into_iter()
         .find(|tag_name| node.is(tag_name))
 }
 
+fn trim_inline_boundary_html(html: &str) -> String {
+    let document = Document::fragment(html);
+    let nodes = document
+        .root()
+        .descendants_it()
+        .filter(dom_query::NodeRef::is_text)
+        .collect::<Vec<_>>();
+    trim_start_text_boundary(&nodes);
+    trim_end_text_boundary(&nodes);
+    document.inner_html().to_string()
+}
+
+fn trim_start_text_boundary(nodes: &[dom_query::Node<'_>]) {
+    for node in nodes {
+        let text = node.text().to_string();
+        let trimmed = text.trim_start();
+        if trimmed.len() != text.len() {
+            node.set_text(trimmed);
+        }
+        if !trimmed.is_empty() {
+            break;
+        }
+    }
+}
+
+fn trim_end_text_boundary(nodes: &[dom_query::Node<'_>]) {
+    for node in nodes.iter().rev() {
+        let text = node.text().to_string();
+        let trimmed = text.trim_end();
+        if trimmed.len() != text.len() {
+            node.set_text(trimmed);
+        }
+        if !trimmed.is_empty() {
+            break;
+        }
+    }
+}
+
+fn previous_sibling_ends_with_non_whitespace(node: &dom_query::Node<'_>) -> bool {
+    node.prev_sibling()
+        .is_some_and(|sibling| ends_with_non_whitespace(sibling.text().as_ref()))
+}
+
+fn next_sibling_starts_with_non_whitespace(node: &dom_query::Node<'_>) -> bool {
+    node.next_sibling()
+        .is_some_and(|sibling| starts_with_non_whitespace(sibling.text().as_ref()))
+}
+
+fn starts_with_non_whitespace(text: &str) -> bool {
+    text.chars().next().is_some_and(|ch| !ch.is_whitespace())
+}
+
+fn ends_with_non_whitespace(text: &str) -> bool {
+    text.chars().last().is_some_and(|ch| !ch.is_whitespace())
+}
+
 fn escape_yaml(value: &str) -> String {
     value.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+struct StorageCodeMacroPreprocessed {
+    html: String,
+    placeholder_prefix: String,
+    replacements: Vec<String>,
+}
+
+fn preprocess_confluence_storage_code_macros(html: &str) -> StorageCodeMacroPreprocessed {
+    let placeholder_prefix = unique_storage_code_macro_placeholder_prefix(html);
+    let mut replacements = Vec::new();
+    let mut output = String::with_capacity(html.len());
+    let mut offset = 0;
+
+    for block in structured_macro_blocks(html) {
+        let Some(name) = attr_value(block.opening_tag, "ac:name")
+            .or_else(|| attr_value(block.opening_tag, "name"))
+        else {
+            continue;
+        };
+        let Some(language) = storage_code_macro_language(&name, block.body) else {
+            continue;
+        };
+        let Some(source) = plain_text_body(block.body).filter(|source| !source.is_empty()) else {
+            continue;
+        };
+
+        let placeholder = storage_code_macro_placeholder(&placeholder_prefix, replacements.len());
+        replacements.push(format!("```{language}\n{source}\n```"));
+        output.push_str(&html[offset..block.start]);
+        output.push_str("<p>");
+        output.push_str(&placeholder);
+        output.push_str("</p>");
+        offset = block.end;
+    }
+
+    let html = if replacements.is_empty() {
+        html.to_string()
+    } else {
+        output.push_str(&html[offset..]);
+        output
+    };
+    StorageCodeMacroPreprocessed {
+        html,
+        placeholder_prefix,
+        replacements,
+    }
+}
+
+fn storage_code_macro_language(macro_name: &str, block: &str) -> Option<String> {
+    match macro_name {
+        "html" => Some("html".to_string()),
+        "code" => parameter_text(block, "language")
+            .filter(|language| !language.is_empty())
+            .or_else(|| Some(String::new())),
+        _ => None,
+    }
+}
+
+fn replace_storage_code_macro_placeholders(
+    markdown: &str,
+    preprocessed: &StorageCodeMacroPreprocessed,
+) -> String {
+    let mut output = markdown.to_string();
+    for (index, replacement) in preprocessed.replacements.iter().enumerate() {
+        output = output.replace(
+            &storage_code_macro_placeholder(&preprocessed.placeholder_prefix, index),
+            replacement,
+        );
+    }
+    output
+}
+
+fn storage_code_macro_placeholder(placeholder_prefix: &str, index: usize) -> String {
+    format!("{placeholder_prefix}{index}__")
+}
+
+fn unique_storage_code_macro_placeholder_prefix(html: &str) -> String {
+    for index in 0.. {
+        let prefix = format!("CTM_STORAGE_CODE_MACRO_PLACEHOLDER_{index}_");
+        if !html.contains(&prefix) {
+            return prefix;
+        }
+    }
+    unreachable!("unbounded placeholder prefix search should return");
 }
 
 fn preprocess_confluence_plantuml(html: &str, editor2: &str, body_storage: &str) -> String {
@@ -734,6 +934,138 @@ fn plantuml_storage_sources(body_storage: &str) -> Vec<String> {
         })
         .filter_map(|block| plain_text_body(block.body))
         .filter(|source| !source.is_empty())
+        .collect()
+}
+
+fn preprocess_confluence_drawio(
+    html: &str,
+    editor2: &str,
+    body_storage: &str,
+    options: DrawioDiagramOptions<'_>,
+) -> String {
+    if options.targets.is_empty() {
+        return html.to_string();
+    }
+
+    let html = replace_drawio_structured_macros(html, options);
+    let document = Document::fragment(html);
+    let storage_diagrams = drawio_diagram_names(body_storage);
+    let editor2_diagrams = drawio_diagram_names(editor2);
+    let mut storage_index = 0;
+
+    for node in document.select(drawio_macro_selector()).nodes().to_vec() {
+        let diagram_name = node
+            .attr("data-diagram-name")
+            .or_else(|| node.attr("data-linked-resource-title"))
+            .or_else(|| node.attr("data-linked-resource-default-alias"))
+            .map(|value| value.to_string())
+            .or_else(|| {
+                node.attr("data-macro-id")
+                    .and_then(|macro_id| {
+                        editor2_diagrams
+                            .iter()
+                            .chain(storage_diagrams.iter())
+                            .find(|diagram| diagram.macro_id.as_deref() == Some(macro_id.as_ref()))
+                    })
+                    .map(|diagram| diagram.diagram_name.clone())
+            })
+            .or_else(|| {
+                let diagram = storage_diagrams.get(storage_index);
+                storage_index += 1;
+                diagram.map(|diagram| diagram.diagram_name.clone())
+            });
+        let Some(diagram_name) = diagram_name else {
+            continue;
+        };
+        let Some(target) = options
+            .targets
+            .iter()
+            .find(|target| target.diagram_name == diagram_name)
+        else {
+            continue;
+        };
+        node.replace_with_html(format!("<p>{}</p>", escape_html(target.replacement)));
+    }
+
+    document.inner_html().to_string()
+}
+
+fn replace_drawio_structured_macros(html: &str, options: DrawioDiagramOptions<'_>) -> String {
+    let mut output = String::with_capacity(html.len());
+    let mut offset = 0;
+    let mut replaced = false;
+
+    for block in structured_macro_blocks(html) {
+        let Some(name) = attr_value(block.opening_tag, "ac:name")
+            .or_else(|| attr_value(block.opening_tag, "name"))
+        else {
+            continue;
+        };
+        if !matches!(name.as_str(), "drawio" | "inc-drawio" | "draw.io") {
+            continue;
+        }
+        let Some(diagram_name) = parameter_text(block.body, "diagramName")
+            .or_else(|| parameter_text(block.body, "diagramDisplayName"))
+            .filter(|value| !value.is_empty())
+        else {
+            continue;
+        };
+        let Some(target) = options
+            .targets
+            .iter()
+            .find(|target| target.diagram_name == diagram_name)
+        else {
+            continue;
+        };
+
+        output.push_str(&html[offset..block.start]);
+        output.push_str("<p>");
+        output.push_str(&escape_html(target.replacement));
+        output.push_str("</p>");
+        offset = block.end;
+        replaced = true;
+    }
+
+    if replaced {
+        output.push_str(&html[offset..]);
+        output
+    } else {
+        html.to_string()
+    }
+}
+
+fn drawio_macro_selector() -> &'static str {
+    concat!(
+        r#"[data-macro-name="drawio"], "#,
+        r#"[data-macro-name="inc-drawio"], "#,
+        r#"[data-macro-name="draw.io"]"#
+    )
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct DrawioDiagramName {
+    macro_id: Option<String>,
+    diagram_name: String,
+}
+
+fn drawio_diagram_names(source: &str) -> Vec<DrawioDiagramName> {
+    structured_macro_blocks(source)
+        .into_iter()
+        .filter_map(|block| {
+            let name = attr_value(block.opening_tag, "ac:name")
+                .or_else(|| attr_value(block.opening_tag, "name"))?;
+            if !matches!(name.as_str(), "drawio" | "inc-drawio" | "draw.io") {
+                return None;
+            }
+            let diagram_name = parameter_text(block.body, "diagramName")
+                .or_else(|| parameter_text(block.body, "diagramDisplayName"))
+                .filter(|value| !value.is_empty())?;
+            Some(DrawioDiagramName {
+                macro_id: attr_value(block.opening_tag, "ac:macro-id")
+                    .or_else(|| attr_value(block.opening_tag, "macro-id")),
+                diagram_name,
+            })
+        })
         .collect()
 }
 
@@ -962,6 +1294,8 @@ fn panel_icon_map(editor2: &str) -> Vec<(String, String)> {
 }
 
 struct StructuredMacroBlock<'a> {
+    start: usize,
+    end: usize,
     opening_tag: &'a str,
     body: &'a str,
 }
@@ -980,6 +1314,8 @@ fn structured_macro_blocks(editor2: &str) -> Vec<StructuredMacroBlock<'_>> {
         };
         let end = tag_end + relative_end + "</ac:structured-macro>".len();
         blocks.push(StructuredMacroBlock {
+            start,
+            end,
             opening_tag: &editor2[start..tag_end],
             body: &editor2[start..end],
         });
@@ -1023,10 +1359,27 @@ fn panel_emoji(block: &str) -> Option<String> {
 }
 
 fn parameter_text(block: &str, name: &str) -> Option<String> {
-    let needle = format!(r#"<ac:parameter ac:name="{name}">"#);
-    let start = block.find(&needle)? + needle.len();
-    let end = block[start..].find("</ac:parameter>")? + start;
-    Some(unescape_html(block[start..end].trim()))
+    let mut offset = 0;
+    while let Some(relative_start) = block[offset..].find("<ac:parameter") {
+        let start = offset + relative_start;
+        let Some(relative_tag_end) = block[start..].find('>') else {
+            break;
+        };
+        let tag_end = start + relative_tag_end + 1;
+        let opening_tag = &block[start..tag_end];
+        let Some(relative_end) = block[tag_end..].find("</ac:parameter>") else {
+            break;
+        };
+        let end = tag_end + relative_end;
+        let parameter_name = attr_value(opening_tag, "ac:name")
+            .or_else(|| attr_value(opening_tag, "name"))
+            .unwrap_or_default();
+        if parameter_name == name {
+            return Some(unescape_html(block[tag_end..end].trim()));
+        }
+        offset = end + "</ac:parameter>".len();
+    }
+    None
 }
 
 fn attr_value(tag: &str, name: &str) -> Option<String> {
@@ -1035,6 +1388,13 @@ fn attr_value(tag: &str, name: &str) -> Option<String> {
         if let Some(start) = tag.find(&needle) {
             let value_start = start + needle.len();
             let value_end = tag[value_start..].find(quote)? + value_start;
+            return Some(unescape_html(&tag[value_start..value_end]));
+        }
+        let escaped_needle = format!("{name}=\\{quote}");
+        if let Some(start) = tag.find(&escaped_needle) {
+            let value_start = start + escaped_needle.len();
+            let escaped_quote = format!("\\{quote}");
+            let value_end = tag[value_start..].find(&escaped_quote)? + value_start;
             return Some(unescape_html(&tag[value_start..value_end]));
         }
     }

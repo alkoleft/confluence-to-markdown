@@ -1,6 +1,15 @@
 use dom_query::Document;
 use quick_html2md::{MarkdownOptions, html_to_markdown_with_options};
 
+const TABLE_PLACEHOLDER_PREFIX: &str = "CTM_TABLE_PLACEHOLDER_";
+const TABLE_PLACEHOLDER_SUFFIX: &str = "__";
+
+pub struct Preprocessed {
+    pub html: String,
+    placeholder_prefix: String,
+    replacements: Vec<String>,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Options {
     pub enable_cell_highlights: bool,
@@ -14,29 +23,71 @@ impl Default for Options {
     }
 }
 
-pub fn preprocess(html: &str, replacements: &mut Vec<String>, options: Options) -> String {
+pub fn preprocess(html: &str, options: Options) -> Preprocessed {
     let document = Document::fragment(html);
+    let placeholder_prefix = unique_placeholder_prefix(html);
+    let mut replacements = Vec::new();
     let tables = document.select("table").nodes().to_vec();
     for table in tables {
         if is_inside_table(&table) {
             continue;
         }
 
-        let placeholder = format!("CTM_TABLE_PLACEHOLDER_{}", replacements.len());
+        let placeholder = table_placeholder(&placeholder_prefix, replacements.len());
         replacements.push(table_to_markdown(&table, options));
         table.replace_with_html(format!("<p>{placeholder}</p>"));
     }
-    document.inner_html().to_string()
+    Preprocessed {
+        html: document.inner_html().to_string(),
+        placeholder_prefix,
+        replacements,
+    }
 }
 
 #[must_use]
-pub fn replace_placeholders(markdown: &str, replacements: &[String]) -> String {
-    let mut output = markdown.to_string();
-    for (index, replacement) in replacements.iter().enumerate() {
-        let placeholder = format!("CTM_TABLE_PLACEHOLDER_{index}");
-        output = output.replace(&placeholder, replacement);
+pub fn replace_placeholders(markdown: &str, preprocessed: &Preprocessed) -> String {
+    let mut output = String::with_capacity(markdown.len());
+    let mut rest = markdown;
+    while let Some(start) = rest.find(&preprocessed.placeholder_prefix) {
+        output.push_str(&rest[..start]);
+        let after_prefix = &rest[start + preprocessed.placeholder_prefix.len()..];
+        let digit_len = after_prefix.bytes().take_while(u8::is_ascii_digit).count();
+        if digit_len == 0 || !after_prefix[digit_len..].starts_with(TABLE_PLACEHOLDER_SUFFIX) {
+            output.push_str(&preprocessed.placeholder_prefix);
+            rest = after_prefix;
+            continue;
+        }
+
+        let index = &after_prefix[..digit_len];
+        let after_placeholder = &after_prefix[digit_len + TABLE_PLACEHOLDER_SUFFIX.len()..];
+        if let Ok(index) = index.parse::<usize>()
+            && let Some(replacement) = preprocessed.replacements.get(index)
+        {
+            output.push_str(replacement);
+        } else {
+            output.push_str(&preprocessed.placeholder_prefix);
+            output.push_str(index);
+            output.push_str(TABLE_PLACEHOLDER_SUFFIX);
+        }
+        rest = after_placeholder;
     }
+    output.push_str(rest);
     output
+}
+
+fn table_placeholder(placeholder_prefix: &str, index: usize) -> String {
+    format!("{placeholder_prefix}{index}{TABLE_PLACEHOLDER_SUFFIX}")
+}
+
+fn unique_placeholder_prefix(html: &str) -> String {
+    let mut index = 0_u64;
+    loop {
+        let prefix = format!("{TABLE_PLACEHOLDER_PREFIX}{index}_");
+        if !html.contains(&prefix) {
+            return prefix;
+        }
+        index += 1;
+    }
 }
 
 fn is_inside_table(node: &dom_query::Node<'_>) -> bool {

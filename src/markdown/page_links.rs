@@ -5,6 +5,9 @@ use url::Url;
 
 use crate::confluence::ConfluenceRef;
 
+const PAGE_LINK_PLACEHOLDER_PREFIX: &str = "CTM_PAGE_LINK_PLACEHOLDER_";
+const PAGE_LINK_PLACEHOLDER_SUFFIX: &str = "__";
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PageLinkStyle {
     Relative,
@@ -41,6 +44,7 @@ impl PageLinkOptions<'_> {
 
 pub struct Preprocessed {
     pub html: String,
+    placeholder_prefix: String,
     replacements: Vec<String>,
 }
 
@@ -52,22 +56,24 @@ pub fn preprocess(html: &str, options: PageLinkOptions<'_>) -> Preprocessed {
     {
         return Preprocessed {
             html: html.to_string(),
+            placeholder_prefix: String::new(),
             replacements: Vec::new(),
         };
     }
 
     let document = Document::fragment(html);
     let mut replacements = Vec::new();
+    let placeholder_prefix = unique_placeholder_prefix(html, &options);
     for node in document.select("a").nodes().to_vec() {
         if options.style == PageLinkStyle::Wiki
             && let Some(anchor) = wiki_anchor_link(&node)
         {
-            replace_with_placeholder(&node, &mut replacements, anchor);
+            replace_with_placeholder(&node, &placeholder_prefix, &mut replacements, anchor);
             continue;
         }
 
         if let Some(autolink) = external_autolink(&node, options.base_url) {
-            replace_with_placeholder(&node, &mut replacements, autolink);
+            replace_with_placeholder(&node, &placeholder_prefix, &mut replacements, autolink);
             continue;
         }
 
@@ -81,11 +87,17 @@ pub fn preprocess(html: &str, options: PageLinkOptions<'_>) -> Preprocessed {
         else {
             continue;
         };
-        replace_with_placeholder(&node, &mut replacements, render_link(*target, options));
+        replace_with_placeholder(
+            &node,
+            &placeholder_prefix,
+            &mut replacements,
+            render_link(*target, options),
+        );
     }
 
     Preprocessed {
         html: document.inner_html().to_string(),
+        placeholder_prefix,
         replacements,
     }
 }
@@ -93,8 +105,8 @@ pub fn preprocess(html: &str, options: PageLinkOptions<'_>) -> Preprocessed {
 #[must_use]
 pub fn replace_placeholders(markdown: &str, preprocessed: &Preprocessed) -> String {
     let mut output = markdown.to_string();
-    for (index, replacement) in preprocessed.replacements.iter().enumerate() {
-        let placeholder = format!("CTM_PAGE_LINK_PLACEHOLDER_{index}");
+    for (index, replacement) in preprocessed.replacements.iter().enumerate().rev() {
+        let placeholder = page_link_placeholder(&preprocessed.placeholder_prefix, index);
         output = replace_placeholder(&output, &placeholder, replacement);
     }
     output
@@ -274,12 +286,39 @@ fn strip_markdown_extension(path: &str) -> &str {
 
 fn replace_with_placeholder(
     node: &dom_query::Node<'_>,
+    placeholder_prefix: &str,
     replacements: &mut Vec<String>,
     replacement: String,
 ) {
-    let placeholder = format!("CTM_PAGE_LINK_PLACEHOLDER_{}", replacements.len());
+    let placeholder = page_link_placeholder(placeholder_prefix, replacements.len());
     replacements.push(replacement);
     node.replace_with_html(format!("<span>{placeholder}</span>"));
+}
+
+fn page_link_placeholder(placeholder_prefix: &str, index: usize) -> String {
+    format!("{placeholder_prefix}{index}{PAGE_LINK_PLACEHOLDER_SUFFIX}")
+}
+
+fn unique_placeholder_prefix(html: &str, options: &PageLinkOptions<'_>) -> String {
+    let mut index = 0_u64;
+    loop {
+        let prefix = format!("{PAGE_LINK_PLACEHOLDER_PREFIX}{index}_");
+        if !html.contains(&prefix)
+            && options
+                .targets
+                .iter()
+                .all(|target| !target_contains(target, &prefix))
+        {
+            return prefix;
+        }
+        index += 1;
+    }
+}
+
+fn target_contains(target: &PageLinkTarget<'_>, text: &str) -> bool {
+    target.page_id.contains(text)
+        || target.title.contains(text)
+        || target.export_path.contains(text)
 }
 
 fn wiki_anchor_link(node: &dom_query::Node<'_>) -> Option<String> {

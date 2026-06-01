@@ -1,4 +1,5 @@
 use confluence_to_markdown::markdown::storage_body_to_markdown;
+use std::fmt::Write as _;
 
 #[test]
 fn table_inventory_preserves_source_metadata() {
@@ -128,6 +129,30 @@ fn rich_formatted_pipe_in_table_cell_stays_in_one_column() {
 
     assert!(
         result.contains(r#"<mark style="background: #f8e6a0;">Value \| pipe</mark>"#),
+        "{result}"
+    );
+}
+
+#[test]
+fn bold_nested_spans_trim_trailing_nbsp_inside_table_cell() {
+    let html = r#"
+        <table>
+            <tr>
+                <td>
+                    fill from ui in
+                    <strong style="text-align: center;">
+                        <span style="color:var(--ds-text,#172b4d);">terminal_</span><span style="color:var(--ds-text,#172b4d);">city_assignment&nbsp;</span>
+                    </strong>
+                </td>
+            </tr>
+        </table>
+        "#;
+
+    let result = storage_body_to_markdown(html);
+
+    assert!(result.contains("**terminal_city_assignment**"), "{result}");
+    assert!(
+        !result.contains("**terminal_city_assignment **"),
         "{result}"
     );
 }
@@ -285,4 +310,131 @@ fn paragraph_boundaries_inside_table_cell_render_as_breaks() {
         storage_body_to_markdown("<table><tr><td><p>text.</p><p>next.</p></td></tr></table>");
 
     assert!(result.contains("text.<br/><br/>next."), "{result}");
+}
+
+#[test]
+fn table_placeholders_do_not_overlap_after_ten_tables() {
+    let mut html = String::new();
+    for index in 0..12 {
+        write!(
+            html,
+            "<table><tr><th>Header {index}</th></tr><tr><td>Value {index}</td></tr></table>"
+        )
+        .expect("write HTML fixture");
+    }
+
+    let result = storage_body_to_markdown(&html);
+
+    for index in 0..12 {
+        assert!(result.contains(&format!("| Header {index} |")), "{result}");
+        assert!(result.contains(&format!("| Value {index} |")), "{result}");
+    }
+    assert!(!result.contains("CTM_TABLE_PLACEHOLDER"), "{result}");
+}
+
+#[test]
+fn table_placeholder_prefix_ignores_page_text_collisions() {
+    let result = storage_body_to_markdown(
+        "<p>CTM_TABLE_PLACEHOLDER_0__</p><table><tr><th>Name</th></tr><tr><td>Actual</td></tr></table>",
+    );
+
+    assert!(result.contains("CTM_TABLE_PLACEHOLDER_0__"), "{result}");
+    assert!(result.contains("| Name |"), "{result}");
+    assert!(result.contains("| Actual |"), "{result}");
+}
+
+#[test]
+fn real_confluence_storage_tables_convert_to_distinct_markdown_tables() {
+    const TABLE_COUNT: usize = 12;
+    const { assert!(TABLE_COUNT > 10, "fixture must cover tables after index 9") };
+
+    let mut html = String::new();
+    for index in 0..TABLE_COUNT {
+        write!(
+            html,
+            r##"
+            <div class="table-wrap">
+                <table class="wrapped confluenceTable">
+                    <colgroup>
+                        <col />
+                        <col />
+                        <col />
+                    </colgroup>
+                    <tbody>
+                        <tr>
+                            <th class="confluenceTh"><p><strong>Field {index}</strong></p></th>
+                            <th class="confluenceTh"><p>Status</p></th>
+                            <th class="confluenceTh"><p>Notes</p></th>
+                        </tr>
+                        <tr>
+                            <td class="confluenceTd" data-highlight-colour="#fff0b3"><p>Requirement {index}</p></td>
+                            <td class="confluenceTd"><p><span class="status-macro aui-lozenge aui-lozenge-success" data-macro-name="status">READY {index}</span></p></td>
+                            <td class="confluenceTd">
+                                <ul>
+                                    <li><p>Storage table {index}</p></li>
+                                    <li><p>Unique value CTM-REAL-{index}</p></li>
+                                </ul>
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+            "##
+        )
+        .expect("write Confluence table fixture");
+    }
+
+    let result = storage_body_to_markdown(&html);
+
+    assert_eq!(
+        result.matches("| **Field ").count(),
+        TABLE_COUNT,
+        "{result}"
+    );
+
+    for index in 0..TABLE_COUNT {
+        assert!(
+            result.contains(&format!("| **Field {index}** | Status | Notes |")),
+            "{result}"
+        );
+        assert!(
+            result.contains(&format!(
+                r#"<mark style="background: #fff0b3;">Requirement {index}</mark>"#
+            )),
+            "{result}"
+        );
+        assert!(
+            result.contains(&format!(
+                r#"<mark style="background: #baf3db;">READY {index}</mark>"#
+            )),
+            "{result}"
+        );
+        assert!(
+            result.contains(&format!("Storage table {index}")),
+            "{result}"
+        );
+        assert!(result.contains(&format!("CTM-REAL-{index}")), "{result}");
+    }
+
+    for index in 10..TABLE_COUNT {
+        assert!(
+            result.contains(&format!("| **Field {index}** | Status | Notes |")),
+            "table after the 9th must keep its own header: {result}"
+        );
+        assert!(
+            result.contains(&format!("Requirement {index}")),
+            "table after the 9th must keep its own requirement: {result}"
+        );
+        assert!(
+            result.contains(&format!("READY {index}")),
+            "table after the 9th must keep its own status: {result}"
+        );
+        assert!(
+            result.contains(&format!("CTM-REAL-{index}")),
+            "table after the 9th must keep its own unique marker: {result}"
+        );
+    }
+
+    assert!(!result.contains("CTM_TABLE_PLACEHOLDER"), "{result}");
+    assert!(!result.contains("CTM_HTML_PLACEHOLDER"), "{result}");
 }

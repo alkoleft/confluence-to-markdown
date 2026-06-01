@@ -68,6 +68,11 @@ ctm config set export.output_path=./export
 ctm config set 'export.page_path={space_key}/{ancestor_titles}/{page_title}.md'
 ```
 
+Attachment downloads are enabled for referenced attachments by default. The
+exporter rewrites matching Confluence attachment links to exported file paths
+and records page and attachment state in `.confluence-markdown-exporter.lock`
+so unchanged pages can be skipped on later runs.
+
 ## Scope
 
 Implemented now:
@@ -75,13 +80,14 @@ Implemented now:
 - Confluence REST API v1 page, descendant, and space traversal
 - Cloud and Server/Data Center URL parsing for common page and space URLs
 - Basic Auth, Bearer PAT, and in-memory session-cookie authentication
-- HTML storage body to Markdown conversion
-- YAML front matter with Confluence page metadata
+- HTML storage body to Markdown conversion with Confluence macro parity covered
+  by the upstream Python exporter test suite
+- Attachment download, link rewriting, and draw.io source/preview fallback
+- Incremental lockfile state and skip-unchanged behavior
+- Comments sidecar output, page properties rendering, and YAML front matter with
+  Confluence page metadata
 
 Not yet implemented:
 
-- Attachment download and link rewriting
-- Incremental lockfile and skip-unchanged behavior
 - Jira enrichment
-- Confluence macro parity with the Python exporter
 - Interactive config editor

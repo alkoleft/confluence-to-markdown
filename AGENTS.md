@@ -93,6 +93,13 @@ Test behavior, not implementation.
   invented cases that only satisfy current code.
 - Regression tests should describe the user-visible or contract-visible
   behavior being protected.
+- When fixing a user-reported failure, parser/converter mismatch, export bug,
+  or integration regression, add or update a focused regression test that
+  reproduces the problem through a public behavior boundary before or alongside
+  the fix. Prefer deterministic fixtures based on the real external payload
+  shape when the issue depends on remote API data. Close with code-only changes
+  only when the behavior cannot be tested practically, and call out that
+  exception explicitly.
 - When refactoring without behavior change, existing behavior tests should
   remain valid.
 - Add broader tests when a change crosses module boundaries or changes a public

@@ -2,8 +2,12 @@ use std::collections::BTreeMap;
 
 use dom_query::Document;
 
+const HTML_PLACEHOLDER_PREFIX: &str = "CTM_HTML_PLACEHOLDER_";
+const HTML_PLACEHOLDER_SUFFIX: &str = "__";
+
 pub struct Preprocessed {
     pub html: String,
+    placeholder_prefix: String,
     replacements: Vec<String>,
 }
 
@@ -28,6 +32,7 @@ impl Default for Options {
 pub fn preprocess(html: &str, options: Options) -> Preprocessed {
     let document = Document::fragment(html);
     let color_ids = color_id_map(&document);
+    let placeholder_prefix = unique_placeholder_prefix(html);
     let mut replacements = Vec::new();
 
     for node in document.select("style").nodes().to_vec() {
@@ -52,6 +57,7 @@ pub fn preprocess(html: &str, options: Options) -> Preprocessed {
             let color = status_badge_color(&node).unwrap_or("#dfe1e6");
             replace_with_html_placeholder(
                 &node,
+                &placeholder_prefix,
                 &mut replacements,
                 mark_element("mark", "background", color, &node.inner_html()),
             );
@@ -64,6 +70,7 @@ pub fn preprocess(html: &str, options: Options) -> Preprocessed {
             {
                 replace_with_html_placeholder(
                     &node,
+                    &placeholder_prefix,
                     &mut replacements,
                     mark_element("mark", "background", &color, &node.inner_html()),
                 );
@@ -74,6 +81,7 @@ pub fn preprocess(html: &str, options: Options) -> Preprocessed {
             {
                 replace_with_html_placeholder(
                     &node,
+                    &placeholder_prefix,
                     &mut replacements,
                     mark_element("font", "color", &color, &node.inner_html()),
                 );
@@ -87,6 +95,7 @@ pub fn preprocess(html: &str, options: Options) -> Preprocessed {
         {
             replace_with_html_placeholder(
                 &node,
+                &placeholder_prefix,
                 &mut replacements,
                 mark_element("font", "color", color, &node.inner_html()),
             );
@@ -95,6 +104,7 @@ pub fn preprocess(html: &str, options: Options) -> Preprocessed {
 
     Preprocessed {
         html: strip_style_blocks(&document.inner_html()),
+        placeholder_prefix,
         replacements,
     }
 }
@@ -102,8 +112,8 @@ pub fn preprocess(html: &str, options: Options) -> Preprocessed {
 #[must_use]
 pub fn replace_placeholders(markdown: &str, preprocessed: &Preprocessed) -> String {
     let mut output = markdown.to_string();
-    for (index, replacement) in preprocessed.replacements.iter().enumerate() {
-        let placeholder = format!("CTM_HTML_PLACEHOLDER_{index}");
+    for (index, replacement) in preprocessed.replacements.iter().enumerate().rev() {
+        let placeholder = html_placeholder(&preprocessed.placeholder_prefix, index);
         output = replace_placeholder(&output, &placeholder, replacement);
     }
     output
@@ -207,12 +217,28 @@ fn mark_element(tag: &str, property: &str, color: &str, inner_html: &str) -> Str
 
 fn replace_with_html_placeholder(
     node: &dom_query::Node<'_>,
+    placeholder_prefix: &str,
     replacements: &mut Vec<String>,
     html: String,
 ) {
-    let placeholder = format!("CTM_HTML_PLACEHOLDER_{}", replacements.len());
+    let placeholder = html_placeholder(placeholder_prefix, replacements.len());
     replacements.push(html);
     node.replace_with_html(format!("<span>{placeholder}</span>"));
+}
+
+fn html_placeholder(placeholder_prefix: &str, index: usize) -> String {
+    format!("{placeholder_prefix}{index}{HTML_PLACEHOLDER_SUFFIX}")
+}
+
+fn unique_placeholder_prefix(html: &str) -> String {
+    let mut index = 0_u64;
+    loop {
+        let prefix = format!("{HTML_PLACEHOLDER_PREFIX}{index}_");
+        if !html.contains(&prefix) {
+            return prefix;
+        }
+        index += 1;
+    }
 }
 
 fn strip_style_blocks(html: &str) -> String {

@@ -1,5 +1,6 @@
 use confluence_to_markdown::markdown::{
-    extract_mermaid_data, format_mermaid_markdown, load_and_parse_drawio, load_drawio_file,
+    extract_mermaid_data, format_drawio_markdown, format_mermaid_markdown, load_and_parse_drawio,
+    load_and_parse_drawio_with_links, load_and_parse_drawio_with_preview, load_drawio_file,
     parse_mermaid_json,
 };
 
@@ -136,6 +137,27 @@ fn format_mermaid_diagram_as_markdown_fence() {
 }
 
 #[test]
+fn format_drawio_diagram_with_preview_before_source_link() {
+    let source_href = "attachments/example.drawio";
+
+    let result = format_drawio_markdown(source_href, Some("attachments/example.drawio.png"));
+
+    assert_eq!(
+        result,
+        "![draw.io preview](attachments/example.drawio.png)\n\n[draw.io source](attachments/example.drawio)"
+    );
+}
+
+#[test]
+fn format_drawio_diagram_skips_empty_preview() {
+    let source_href = "attachments/example.drawio";
+
+    let result = format_drawio_markdown(source_href, Some(""));
+
+    assert_eq!(result, "[draw.io source](attachments/example.drawio)");
+}
+
+#[test]
 fn load_and_parse_drawio_runs_full_pipeline() {
     let workspace = crate::filesystem::TempWorkspace::new("drawio-full-pipeline");
     let mermaid_data = r#"{"data": "graph TB\n    A[Start]\n    B[End]\n    A --> B"}"#;
@@ -172,7 +194,7 @@ fn load_and_parse_drawio_returns_none_for_missing_file() {
 }
 
 #[test]
-fn load_and_parse_drawio_returns_none_without_mermaid_data() {
+fn load_and_parse_drawio_falls_back_to_source_link_without_mermaid_data() {
     let workspace = crate::filesystem::TempWorkspace::new("drawio-pipeline-no-data");
     let xml_content = r#"<?xml version="1.0" encoding="UTF-8"?>
 <mxfile>
@@ -187,6 +209,59 @@ fn load_and_parse_drawio_returns_none_without_mermaid_data() {
     workspace.write("test.drawio", xml_content);
 
     let result = load_and_parse_drawio(workspace.path("test.drawio"));
+    let expected = format!(
+        "[draw.io source]({})",
+        workspace.path("test.drawio").to_string_lossy()
+    );
 
-    assert_eq!(result, None);
+    assert_eq!(result.as_deref(), Some(expected.as_str()));
+}
+
+#[test]
+fn load_and_parse_drawio_falls_back_to_source_link_for_invalid_xml() {
+    let workspace = crate::filesystem::TempWorkspace::new("drawio-pipeline-invalid-xml");
+    let xml_content = "<invalid>xml";
+    workspace.write("test.drawio", xml_content);
+
+    let result = load_and_parse_drawio(workspace.path("test.drawio"));
+    let expected = format!(
+        "[draw.io source]({})",
+        workspace.path("test.drawio").to_string_lossy()
+    );
+
+    assert_eq!(result.as_deref(), Some(expected.as_str()));
+}
+
+#[test]
+fn load_and_parse_drawio_adds_preview_before_source_link_fallback() {
+    let workspace = crate::filesystem::TempWorkspace::new("drawio-pipeline-preview");
+    let xml_content = "<mxfile><diagram>raw</diagram></mxfile>";
+    workspace.write("test.drawio", xml_content);
+
+    let result = load_and_parse_drawio_with_links(
+        workspace.path("test.drawio"),
+        Some("preview.png"),
+        "source.drawio",
+    );
+
+    assert_eq!(
+        result.as_deref(),
+        Some("![draw.io preview](preview.png)\n\n[draw.io source](source.drawio)")
+    );
+}
+
+#[test]
+fn load_and_parse_drawio_omits_preview_when_mermaid_data_exists() {
+    let workspace = crate::filesystem::TempWorkspace::new("drawio-pipeline-mermaid-preview");
+    let xml_content =
+        r#"<mxfile><UserObject mermaidData='{"data": "graph TB\nA --> B"}' /></mxfile>"#;
+    workspace.write("test.drawio", xml_content);
+
+    let result =
+        load_and_parse_drawio_with_preview(workspace.path("test.drawio"), Some("preview.png"));
+
+    assert_eq!(
+        result.as_deref(),
+        Some("```mermaid\ngraph TB\nA --> B\n```")
+    );
 }

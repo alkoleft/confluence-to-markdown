@@ -8,12 +8,12 @@ use confluence_to_markdown::export_state::attachments::{
 };
 use confluence_to_markdown::markdown::{
     AttachmentHrefStyle, AttachmentLinkOptions, AttachmentLinkTarget, ConfluenceUrlFrontmatterMode,
-    IncludeMacroMode, MarkdownConversionOptions, PageLinkOptions, PageLinkStyle, PageLinkTarget,
-    PageMarkdownOptions, PagePropertiesFormat, PagePropertiesReportFormat,
-    PagePropertiesReportOptions, RichFormattingOptions, TableConversionOptions,
-    convert_page_properties, page_to_markdown, page_to_markdown_with_options, parse_image_captions,
-    render_page_markdown_with_options, storage_body_to_markdown,
-    storage_body_to_markdown_with_attachment_links,
+    DrawioDiagramOptions, IncludeMacroMode, MarkdownConversionOptions, PageLinkOptions,
+    PageLinkStyle, PageLinkTarget, PageMarkdownOptions, PagePropertiesFormat,
+    PagePropertiesReportFormat, PagePropertiesReportOptions, RichFormattingOptions,
+    TableConversionOptions, convert_page_properties, page_to_markdown,
+    page_to_markdown_with_options, parse_image_captions, render_page_markdown_with_options,
+    storage_body_to_markdown, storage_body_to_markdown_with_attachment_links,
     storage_body_to_markdown_with_context_and_options, storage_body_to_markdown_with_options,
     storage_body_to_markdown_with_page_links,
 };
@@ -23,6 +23,78 @@ use std::fmt::Write as _;
 fn confluence_inventory_preserves_source_metadata() {
     crate::metadata::assert_target_preserves_source_metadata(
         "tests/parity/conversion_confluence.rs",
+    );
+}
+
+#[test]
+fn html_storage_macro_renders_plain_text_body_as_code_block() {
+    let html = r#"<ac:structured-macro ac:macro-id="aa10d93a-3fc1-4d1e-9011-71dff68d634d" ac:name="html"
+            ac:schema-version="1"><ac:plain-text-body>
+                <![CDATA[<div branchName="phase4" serviceName="calc-data-hub-manager" tags=["price-modifier"]>
+<script>create_swagger()</script>
+</div>
+]]>
+            </ac:plain-text-body></ac:structured-macro>"#;
+
+    let result = storage_body_to_markdown(html);
+
+    assert_eq!(
+        result,
+        "```html\n<div branchName=\"phase4\" serviceName=\"calc-data-hub-manager\" tags=[\"price-modifier\"]>\n<script>create_swagger()</script>\n</div>\n```"
+    );
+}
+
+#[test]
+fn code_storage_macro_uses_language_parameter_for_code_block() {
+    let html = r#"<ac:structured-macro ac:name="code" ac:schema-version="1"
+                    ac:macro-id="79ed8aaa-09ea-43fe-9787-95d94b0a3894">
+                    <ac:parameter ac:name="language">xml</ac:parameter>
+                    <ac:parameter ac:name="title">Вот итоговый пакет по Пушкину</ac:parameter><ac:plain-text-body>
+                        <![CDATA[<?xml version="1.0" encoding="UTF-8"?>
+
+<publishReference id="pushkin">
+    <title>Вот итоговый пакет по Пушкину</title>
+</publishReference>
+]]>
+                    </ac:plain-text-body></ac:structured-macro>"#;
+
+    let result = storage_body_to_markdown(html);
+
+    assert_eq!(
+        result,
+        "```xml\n<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\n<publishReference id=\"pushkin\">\n    <title>Вот итоговый пакет по Пушкину</title>\n</publishReference>\n```"
+    );
+}
+
+#[test]
+fn code_storage_macro_handles_escaped_attributes_and_preserves_raw_body() {
+    let html = r#"<ac:structured-macro ac:name=\"code\" ac:schema-version=\"1\"
+                    ac:macro-id=\"79ed8aaa-09ea-43fe-9787-95d94b0a3894\">
+                    <ac:parameter ac:name=\"language\">xml</ac:parameter>
+                    <ac:parameter ac:name=\"title\">Вот итоговый пакет по Пушкину</ac:parameter><ac:plain-text-body>
+                        <![CDATA[<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\n<publishReference xmlns=\"http://global.dellin.ru/bus/common_DataPublishing\">]]>
+                    </ac:plain-text-body></ac:structured-macro>"#;
+
+    let result = storage_body_to_markdown(html);
+
+    assert_eq!(
+        result,
+        "```xml\n<?xml version=\\\"1.0\\\" encoding=\\\"UTF-8\\\"?>\\n\\n<publishReference xmlns=\\\"http://global.dellin.ru/bus/common_DataPublishing\\\">\n```"
+    );
+}
+
+#[test]
+fn code_storage_macro_uses_non_xml_language_parameter() {
+    let html = r#"<ac:structured-macro ac:name="code">
+                    <ac:parameter ac:name="language">javascript</ac:parameter>
+                    <ac:plain-text-body><![CDATA[console.log("<publishReference>");]]></ac:plain-text-body>
+                </ac:structured-macro>"#;
+
+    let result = storage_body_to_markdown(html);
+
+    assert_eq!(
+        result,
+        "```javascript\nconsole.log(\"<publishReference>\");\n```"
     );
 }
 
@@ -152,6 +224,7 @@ fn video_download_link_uses_exported_attachment_path() {
             confluence_url_mode: ConfluenceUrlFrontmatterMode::None,
             include_page_metadata: false,
             conversion: MarkdownConversionOptions::default(),
+            drawio_diagrams: DrawioDiagramOptions::disabled(),
             page_links: PageLinkOptions::disabled(),
             attachment_links: AttachmentLinkOptions {
                 href_style: AttachmentHrefStyle::Relative,
@@ -540,6 +613,43 @@ fn rich_confluence_spans_preserve_highlights_font_colors_and_status_badges() {
     assert!(
         badge.contains(r#"<mark style="background: #ffd5d2;">BLOCKED</mark>"#),
         "{badge}"
+    );
+}
+
+#[test]
+fn rich_formatting_placeholders_do_not_overlap_after_ten_tables() {
+    let mut html = String::new();
+    for index in 0..12 {
+        write!(
+            html,
+            r#"<table><tr><td><span style="background-color: rgb(248,230,160);">Value {index}</span></td></tr></table>"#
+        )
+        .expect("write HTML fixture");
+    }
+
+    let result = storage_body_to_markdown(&html);
+
+    for index in 0..12 {
+        assert!(
+            result.contains(&format!(
+                r#"<mark style="background: #f8e6a0;">Value {index}</mark>"#
+            )),
+            "{result}"
+        );
+    }
+    assert!(!result.contains("CTM_HTML_PLACEHOLDER"), "{result}");
+}
+
+#[test]
+fn rich_formatting_placeholder_prefix_ignores_page_text_collisions() {
+    let result = storage_body_to_markdown(
+        r#"<p>CTM_HTML_PLACEHOLDER_0__</p><p><span style="background-color: rgb(248,230,160);">Styled</span></p>"#,
+    );
+
+    assert!(result.contains("CTM_HTML_PLACEHOLDER_0__"), "{result}");
+    assert!(
+        result.contains(r#"<mark style="background: #f8e6a0;">Styled</mark>"#),
+        "{result}"
     );
 }
 
@@ -1015,6 +1125,7 @@ fn page_markdown_applies_page_properties_format_to_real_output() {
             confluence_url_mode: ConfluenceUrlFrontmatterMode::None,
             include_page_metadata: true,
             conversion: MarkdownConversionOptions::default(),
+            drawio_diagrams: DrawioDiagramOptions::disabled(),
             page_links: PageLinkOptions::disabled(),
             attachment_links: AttachmentLinkOptions::disabled(),
         },
@@ -1187,6 +1298,7 @@ fn page_properties_report_dataview_renders_query_from_macro_attributes() {
             confluence_url_mode: ConfluenceUrlFrontmatterMode::None,
             include_page_metadata: false,
             conversion: MarkdownConversionOptions::default(),
+            drawio_diagrams: DrawioDiagramOptions::disabled(),
             page_links: PageLinkOptions::disabled(),
             attachment_links: AttachmentLinkOptions::disabled(),
         },
@@ -1252,6 +1364,7 @@ fn page_properties_report_current_content_ancestor_uses_current_page_folder() {
             confluence_url_mode: ConfluenceUrlFrontmatterMode::None,
             include_page_metadata: false,
             conversion: MarkdownConversionOptions::default(),
+            drawio_diagrams: DrawioDiagramOptions::disabled(),
             page_links: PageLinkOptions::disabled(),
             attachment_links: AttachmentLinkOptions::disabled(),
         },
@@ -1312,6 +1425,7 @@ fn page_properties_report_dataview_accepts_compact_current_parent_cql() {
             confluence_url_mode: ConfluenceUrlFrontmatterMode::None,
             include_page_metadata: false,
             conversion: MarkdownConversionOptions::default(),
+            drawio_diagrams: DrawioDiagramOptions::disabled(),
             page_links: PageLinkOptions::disabled(),
             attachment_links: AttachmentLinkOptions::disabled(),
         },
@@ -1367,6 +1481,7 @@ fn page_properties_report_dataview_omits_current_folder_for_other_parent() {
             confluence_url_mode: ConfluenceUrlFrontmatterMode::None,
             include_page_metadata: false,
             conversion: MarkdownConversionOptions::default(),
+            drawio_diagrams: DrawioDiagramOptions::disabled(),
             page_links: PageLinkOptions::disabled(),
             attachment_links: AttachmentLinkOptions::disabled(),
         },
@@ -1413,6 +1528,7 @@ fn page_properties_report_frozen_keeps_rendered_table() {
             confluence_url_mode: ConfluenceUrlFrontmatterMode::None,
             include_page_metadata: false,
             conversion: MarkdownConversionOptions::default(),
+            drawio_diagrams: DrawioDiagramOptions::disabled(),
             page_links: PageLinkOptions::disabled(),
             attachment_links: AttachmentLinkOptions::disabled(),
         },
@@ -1476,6 +1592,7 @@ fn page_properties_report_frozen_matches_rendered_table_by_cql() {
             confluence_url_mode: ConfluenceUrlFrontmatterMode::None,
             include_page_metadata: false,
             conversion: MarkdownConversionOptions::default(),
+            drawio_diagrams: DrawioDiagramOptions::disabled(),
             page_links: PageLinkOptions::disabled(),
             attachment_links: AttachmentLinkOptions::disabled(),
         },
@@ -1562,6 +1679,72 @@ fn ambiguous_wiki_page_link_escapes_alias_separator_inside_table_cell() {
         result,
         "| Link |\n| --- |\n| [[ALPHA/Shared Title\\|Shared Title]] |"
     );
+}
+
+#[test]
+fn page_link_placeholders_do_not_overlap_after_ten_tables() {
+    let ids = (0..12).map(|index| index.to_string()).collect::<Vec<_>>();
+    let titles = (0..12)
+        .map(|index| format!("Page {index}"))
+        .collect::<Vec<_>>();
+    let paths = titles
+        .iter()
+        .map(|title| format!("ALPHA/{title}.md"))
+        .collect::<Vec<_>>();
+    let targets = (0..12)
+        .map(|index| PageLinkTarget {
+            page_id: &ids[index],
+            title: &titles[index],
+            export_path: &paths[index],
+            title_is_ambiguous: false,
+        })
+        .collect::<Vec<_>>();
+    let mut html = String::new();
+    for index in 0..12 {
+        write!(
+            html,
+            r#"<table><tr><td><a data-linked-resource-type="page" data-linked-resource-id="{index}">link</a></td></tr></table>"#
+        )
+        .expect("write HTML fixture");
+    }
+
+    let result = storage_body_to_markdown_with_page_links(
+        &html,
+        PageLinkOptions {
+            style: PageLinkStyle::Wiki,
+            base_url: "https://example.com",
+            source_path: Some("BETA/Source.md"),
+            targets: &targets,
+        },
+    );
+
+    for index in 0..12 {
+        assert!(result.contains(&format!("[[Page {index}]]")), "{result}");
+    }
+    assert!(!result.contains("CTM_PAGE_LINK_PLACEHOLDER"), "{result}");
+}
+
+#[test]
+fn page_link_placeholder_prefix_ignores_page_text_collisions() {
+    let targets = [PageLinkTarget {
+        page_id: "101",
+        title: "Linked Page",
+        export_path: "ALPHA/Linked Page.md",
+        title_is_ambiguous: false,
+    }];
+
+    let result = storage_body_to_markdown_with_page_links(
+        r#"<p>CTM_PAGE_LINK_PLACEHOLDER_0__</p><p><a data-linked-resource-type="page" data-linked-resource-id="101">x</a></p>"#,
+        PageLinkOptions {
+            style: PageLinkStyle::Wiki,
+            base_url: "https://example.com",
+            source_path: Some("ALPHA/Source.md"),
+            targets: &targets,
+        },
+    );
+
+    assert!(result.contains("CTM_PAGE_LINK_PLACEHOLDER_0__"), "{result}");
+    assert!(result.contains("[[Linked Page]]"), "{result}");
 }
 
 #[test]
@@ -1757,6 +1940,7 @@ fn frontmatter_contains_confluence_web_url_when_available() {
             confluence_url_mode: ConfluenceUrlFrontmatterMode::Webui,
             include_page_metadata: true,
             conversion: MarkdownConversionOptions::default(),
+            drawio_diagrams: DrawioDiagramOptions::disabled(),
             page_links: PageLinkOptions::disabled(),
             attachment_links: AttachmentLinkOptions::disabled(),
         },
@@ -1796,6 +1980,7 @@ fn frontmatter_contains_tinyui_or_both_urls_by_mode() {
             confluence_url_mode: ConfluenceUrlFrontmatterMode::Tinyui,
             include_page_metadata: true,
             conversion: MarkdownConversionOptions::default(),
+            drawio_diagrams: DrawioDiagramOptions::disabled(),
             page_links: PageLinkOptions::disabled(),
             attachment_links: AttachmentLinkOptions::disabled(),
         },
@@ -1812,6 +1997,7 @@ fn frontmatter_contains_tinyui_or_both_urls_by_mode() {
             confluence_url_mode: ConfluenceUrlFrontmatterMode::Both,
             include_page_metadata: true,
             conversion: MarkdownConversionOptions::default(),
+            drawio_diagrams: DrawioDiagramOptions::disabled(),
             page_links: PageLinkOptions::disabled(),
             attachment_links: AttachmentLinkOptions::disabled(),
         },
@@ -1862,6 +2048,7 @@ fn frontmatter_omits_urls_for_none_empty_or_page_property_override() {
             confluence_url_mode: ConfluenceUrlFrontmatterMode::None,
             include_page_metadata: true,
             conversion: MarkdownConversionOptions::default(),
+            drawio_diagrams: DrawioDiagramOptions::disabled(),
             page_links: PageLinkOptions::disabled(),
             attachment_links: AttachmentLinkOptions::disabled(),
         },
@@ -1882,6 +2069,7 @@ fn frontmatter_omits_urls_for_none_empty_or_page_property_override() {
             confluence_url_mode: ConfluenceUrlFrontmatterMode::Both,
             include_page_metadata: true,
             conversion: MarkdownConversionOptions::default(),
+            drawio_diagrams: DrawioDiagramOptions::disabled(),
             page_links: PageLinkOptions::disabled(),
             attachment_links: AttachmentLinkOptions::disabled(),
         },
@@ -1898,6 +2086,7 @@ fn frontmatter_omits_urls_for_none_empty_or_page_property_override() {
             confluence_url_mode: ConfluenceUrlFrontmatterMode::Both,
             include_page_metadata: true,
             conversion: MarkdownConversionOptions::default(),
+            drawio_diagrams: DrawioDiagramOptions::disabled(),
             page_links: PageLinkOptions::disabled(),
             attachment_links: AttachmentLinkOptions::disabled(),
         },
@@ -1942,6 +2131,7 @@ fn page_metadata_frontmatter_is_configurable_and_skips_empty_fields() {
             confluence_url_mode: ConfluenceUrlFrontmatterMode::None,
             include_page_metadata: false,
             conversion: MarkdownConversionOptions::default(),
+            drawio_diagrams: DrawioDiagramOptions::disabled(),
             page_links: PageLinkOptions::disabled(),
             attachment_links: AttachmentLinkOptions::disabled(),
         },
@@ -1964,6 +2154,7 @@ fn page_metadata_frontmatter_is_configurable_and_skips_empty_fields() {
             confluence_url_mode: ConfluenceUrlFrontmatterMode::None,
             include_page_metadata: true,
             conversion: MarkdownConversionOptions::default(),
+            drawio_diagrams: DrawioDiagramOptions::disabled(),
             page_links: PageLinkOptions::disabled(),
             attachment_links: AttachmentLinkOptions::disabled(),
         },
@@ -1998,6 +2189,7 @@ fn page_metadata_frontmatter_is_configurable_and_skips_empty_fields() {
             confluence_url_mode: ConfluenceUrlFrontmatterMode::None,
             include_page_metadata: true,
             conversion: MarkdownConversionOptions::default(),
+            drawio_diagrams: DrawioDiagramOptions::disabled(),
             page_links: PageLinkOptions::disabled(),
             attachment_links: AttachmentLinkOptions::disabled(),
         },
@@ -2053,6 +2245,7 @@ fn page_property_metadata_values_take_precedence_over_api_metadata() {
             confluence_url_mode: ConfluenceUrlFrontmatterMode::None,
             include_page_metadata: true,
             conversion: MarkdownConversionOptions::default(),
+            drawio_diagrams: DrawioDiagramOptions::disabled(),
             page_links: PageLinkOptions::disabled(),
             attachment_links: AttachmentLinkOptions::disabled(),
         },
@@ -2114,6 +2307,7 @@ fn confluence_frontmatter_values_with_yaml_sensitive_text_remain_valid_yaml() {
             confluence_url_mode: ConfluenceUrlFrontmatterMode::Webui,
             include_page_metadata: true,
             conversion: MarkdownConversionOptions::default(),
+            drawio_diagrams: DrawioDiagramOptions::disabled(),
             page_links: PageLinkOptions::disabled(),
             attachment_links: AttachmentLinkOptions::disabled(),
         },
@@ -2150,6 +2344,7 @@ fn confluence_frontmatter_values_with_yaml_sensitive_text_remain_valid_yaml() {
             confluence_url_mode: ConfluenceUrlFrontmatterMode::None,
             include_page_metadata: true,
             conversion: MarkdownConversionOptions::default(),
+            drawio_diagrams: DrawioDiagramOptions::disabled(),
             page_links: PageLinkOptions::disabled(),
             attachment_links: AttachmentLinkOptions::disabled(),
         },
@@ -2207,6 +2402,7 @@ fn confluence_frontmatter_yaml_implicit_scalars_remain_strings() {
             confluence_url_mode: ConfluenceUrlFrontmatterMode::None,
             include_page_metadata: true,
             conversion: MarkdownConversionOptions::default(),
+            drawio_diagrams: DrawioDiagramOptions::disabled(),
             page_links: PageLinkOptions::disabled(),
             attachment_links: AttachmentLinkOptions::disabled(),
         },
@@ -2256,6 +2452,7 @@ fn inline_comment_markers_are_collected_for_comment_sidecars() {
             confluence_url_mode: ConfluenceUrlFrontmatterMode::None,
             include_page_metadata: false,
             conversion: MarkdownConversionOptions::default(),
+            drawio_diagrams: DrawioDiagramOptions::disabled(),
             page_links: PageLinkOptions::disabled(),
             attachment_links: AttachmentLinkOptions::disabled(),
         },
@@ -2370,6 +2567,196 @@ async fn confluence_response_metadata_populates_page_model() {
         page.metadata.last_modified_by.as_deref(),
         Some("Alex Johnson")
     );
+}
+
+#[tokio::test]
+async fn confluence_response_fetches_missing_attachment_details_from_child_endpoint() {
+    let page_body = r#"{
+        "id": "123",
+        "title": "Test Page",
+        "type": "page",
+        "space": {"key": "TEAM", "name": "Team Space"},
+        "body": {"storage": {"value": "<p>Hello</p>"}},
+        "children": {
+            "attachment": {
+                "results": [
+                    {"id": "att-1", "title": "Process.drawio"}
+                ]
+            }
+        },
+        "ancestors": []
+    }"#;
+    let attachment_body = r#"{
+        "results": [
+            {
+                "id": "att-1",
+                "title": "Process.drawio",
+                "version": {"number": 2},
+                "extensions": {
+                    "fileId": "process-source",
+                    "mediaType": "application/vnd.jgraph.mxfile",
+                    "comment": "draw.io diagram"
+                },
+                "_links": {
+                    "download": "/download/attachments/123/Process.drawio?api=v2"
+                }
+            }
+        ]
+    }"#;
+    let server = crate::http::MockHttpServer::respond_sequence(vec![
+        crate::http::MockHttpResponse::new(
+            "HTTP/1.1 200 OK",
+            &[("content-type", "application/json")],
+            page_body,
+        ),
+        crate::http::MockHttpResponse::new(
+            "HTTP/1.1 200 OK",
+            &[("content-type", "application/json")],
+            attachment_body,
+        ),
+    ]);
+    let client =
+        ConfluenceClient::new(AppConfig::default()).expect("create Confluence client for test");
+    let url = format!("{}/spaces/TEAM/pages/123/Test+Page", server.base_url());
+
+    let page = client
+        .page_from_url(&url)
+        .await
+        .expect("page fetch succeeds");
+
+    let requests = server.requests();
+    server.join();
+    assert_eq!(requests.len(), 2);
+    assert!(
+        requests[1].starts_with("GET /rest/api/content/123/child/attachment?"),
+        "{requests:?}"
+    );
+    assert!(
+        requests[1].contains("expand=metadata%2Cextensions"),
+        "{requests:?}"
+    );
+    assert_eq!(page.attachments.len(), 1);
+    assert_eq!(page.attachments[0].file_id, "process-source");
+    assert_eq!(
+        page.attachments[0].media_type,
+        "application/vnd.jgraph.mxfile"
+    );
+    assert_eq!(page.attachments[0].comment, "draw.io diagram");
+}
+
+#[tokio::test]
+async fn cloud_response_fetches_drawio_attachment_details_from_v2_endpoint() {
+    let page_body = r#"{
+        "id": "123",
+        "title": "Test Page",
+        "type": "page",
+        "space": {"key": "TEAM", "name": "Team Space"},
+        "body": {
+            "storage": {
+                "value": "<ac:structured-macro ac:name=\"drawio\"><ac:parameter ac:name=\"diagramName\">Process.drawio</ac:parameter></ac:structured-macro>"
+            }
+        },
+        "ancestors": []
+    }"#;
+    let attachment_body = r#"{
+        "results": [
+            {
+                "id": "att-1",
+                "title": "Process.drawio",
+                "mediaType": "application/vnd.jgraph.mxfile",
+                "comment": "draw.io diagram",
+                "fileId": "process-source",
+                "downloadLink": "/download/attachments/123/Process.drawio?api=v2",
+                "version": {"number": 2}
+            }
+        ],
+        "_links": {}
+    }"#;
+    let server = crate::http::MockHttpServer::respond_sequence(vec![
+        crate::http::MockHttpResponse::new(
+            "HTTP/1.1 200 OK",
+            &[("content-type", "application/json")],
+            page_body,
+        ),
+        crate::http::MockHttpResponse::new(
+            "HTTP/1.1 200 OK",
+            &[("content-type", "application/json")],
+            attachment_body,
+        ),
+    ]);
+    let client =
+        ConfluenceClient::new(AppConfig::default()).expect("create Confluence client for test");
+    let url = format!(
+        "{}/ex/confluence/cloud-123/spaces/TEAM/pages/123/Test+Page",
+        server.base_url()
+    );
+
+    let page = client
+        .page_from_url(&url)
+        .await
+        .expect("page fetch succeeds");
+
+    let requests = server.requests();
+    server.join();
+    assert_eq!(requests.len(), 2);
+    assert!(
+        requests[1].starts_with("GET /ex/confluence/cloud-123/api/v2/pages/123/attachments?"),
+        "{requests:?}"
+    );
+    assert_eq!(page.attachments.len(), 1);
+    assert_eq!(page.attachments[0].file_id, "process-source");
+    assert_eq!(
+        page.attachments[0].media_type,
+        "application/vnd.jgraph.mxfile"
+    );
+    assert_eq!(page.attachments[0].comment, "draw.io diagram");
+    assert_eq!(
+        page.attachments[0].download_path.as_deref(),
+        Some("/download/attachments/123/Process.drawio?api=v2")
+    );
+}
+
+#[tokio::test]
+async fn confluence_response_prefers_view_html_for_page_markdown() {
+    let page_body = r#"{
+        "id": "123",
+        "type": "page",
+        "title": "Test Page",
+        "space": {"key": "TEAM", "name": "Team Space"},
+        "body": {
+            "storage": {"value": "<p><ac:image><ri:attachment ri:filename=\"Image.png\" /></ac:image></p><ac:link><ri:attachment ri:filename=\"Spec.pdf\" /></ac:link><table><tr><th>Name</th><th>Status</th></tr><tr><td>Plan</td><td>Ready</td></tr></table>"},
+            "view": {"value": "<p><img src=\"/download/attachments/123/Image.png\" alt=\"Image.png\" /></p><p><a href=\"/download/attachments/123/Spec.pdf\">Spec.pdf</a></p><div data-macro-name=\"details\"><table><tr><th>When</th><th>Who</th></tr><tr><td>2026-05-31</td><td>Alice changed the page</td></tr></table></div>"}
+        },
+        "version": {"number": 1},
+        "ancestors": []
+    }"#;
+    let server = crate::http::MockHttpServer::respond_once(
+        "HTTP/1.1 200 OK",
+        &[("content-type", "application/json")],
+        page_body,
+    );
+    let client =
+        ConfluenceClient::new(AppConfig::default()).expect("create Confluence client for test");
+    let url = format!("{}/spaces/TEAM/pages/123/Test+Page", server.base_url());
+
+    let page = client
+        .page_from_url(&url)
+        .await
+        .expect("page fetch succeeds");
+    server.join();
+    let markdown = page_to_markdown(&page, false);
+
+    assert!(page.body_storage.contains("<ac:image>"), "{page:?}");
+    assert!(
+        page.html.contains("data-macro-name=\"details\""),
+        "{page:?}"
+    );
+    assert!(markdown.contains("Image.png"), "{markdown}");
+    assert!(markdown.contains("Spec.pdf"), "{markdown}");
+    assert!(markdown.contains("Alice changed the page"), "{markdown}");
+    assert!(markdown.contains("| When | Who |"), "{markdown}");
+    assert!(!markdown.contains("| Name | Status |"), "{markdown}");
+    assert!(!markdown.contains("<ac:image>"), "{markdown}");
 }
 
 #[tokio::test]

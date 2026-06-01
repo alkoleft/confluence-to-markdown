@@ -1,6 +1,7 @@
 use confluence_to_markdown::config::AppConfig;
 use confluence_to_markdown::confluence::ConfluenceClient;
-use confluence_to_markdown::export::{ExportScope, export};
+use confluence_to_markdown::export::{ExportScope, export, export_with_logger};
+use confluence_to_markdown::logging::setup_logging;
 
 use crate::http::{MockHttpResponse, MockHttpServer};
 
@@ -8,6 +9,77 @@ use crate::http::{MockHttpResponse, MockHttpServer};
 fn export_orchestration_harness_is_available() {
     crate::metadata::assert_target_preserves_source_metadata(
         "tests/parity/export_orchestration.rs",
+    );
+}
+
+#[tokio::test]
+async fn pages_with_descendants_recursively_fetches_self_hosted_child_pages() {
+    let workspace = crate::filesystem::TempWorkspace::new("export-self-hosted-child-pages");
+    let server = MockHttpServer::respond_sequence(vec![
+        MockHttpResponse::new(
+            "HTTP/1.1 200 OK",
+            &[("content-type", "application/json")],
+            &page_body("100", "Root Page", "<p>Root body</p>"),
+        ),
+        MockHttpResponse::new(
+            "HTTP/1.1 200 OK",
+            &[("content-type", "application/json")],
+            &page_list_body(&[page_body("101", "Child Page", "<p>Child body</p>")]),
+        ),
+        MockHttpResponse::new(
+            "HTTP/1.1 200 OK",
+            &[("content-type", "application/json")],
+            &page_list_body(&[page_body(
+                "102",
+                "Grandchild Page",
+                "<p>Grandchild body</p>",
+            )]),
+        ),
+        MockHttpResponse::new(
+            "HTTP/1.1 200 OK",
+            &[("content-type", "application/json")],
+            &page_list_body(&[]),
+        ),
+    ]);
+    let mut config = AppConfig::default();
+    config.export.output_path = workspace.path("");
+    config.export.include_document_title = false;
+    let client = ConfluenceClient::new(config.clone()).expect("create client");
+    let base_url = server.base_url();
+
+    let stats = export(
+        &client,
+        &config,
+        ExportScope::PagesWithDescendants(vec![format!(
+            "{base_url}/spaces/TS/pages/100/Root+Page"
+        )]),
+    )
+    .await
+    .expect("export page tree");
+
+    let requests = server.requests();
+    server.join();
+    assert_eq!(stats.exported, 3);
+    assert_eq!(stats.failed, 0);
+    assert_eq!(requests.len(), 4);
+    assert!(
+        requests[1].starts_with("GET /rest/api/content/100/child/page?"),
+        "{requests:?}"
+    );
+    assert!(
+        requests[2].starts_with("GET /rest/api/content/101/child/page?"),
+        "{requests:?}"
+    );
+    assert!(
+        requests[3].starts_with("GET /rest/api/content/102/child/page?"),
+        "{requests:?}"
+    );
+    assert!(workspace.read("TS/Root Page.md").contains("Root body"));
+    assert!(workspace.read("TS/Child Page.md").contains("Child body"));
+    assert!(
+        workspace
+            .read("TS/Grandchild Page.md")
+            .contains("Grandchild body")
     );
 }
 
@@ -78,6 +150,349 @@ async fn default_referenced_attachment_export_rewrites_links_and_writes_selected
             .path("Team Space/attachments/unused-guid.png")
             .exists(),
         "unreferenced attachment must not be exported by the default referenced mode"
+    );
+}
+
+#[tokio::test]
+async fn referenced_drawio_export_embeds_preview_before_source_link() {
+    let workspace = crate::filesystem::TempWorkspace::new("export-referenced-drawio");
+    let server = MockHttpServer::respond_sequence(vec![
+        MockHttpResponse::new(
+            "HTTP/1.1 200 OK",
+            &[("content-type", "application/json")],
+            drawio_page_body(),
+        ),
+        MockHttpResponse::new(
+            "HTTP/1.1 200 OK",
+            &[("content-type", "application/vnd.jgraph.mxfile")],
+            "<mxfile><diagram>raw drawio</diagram></mxfile>",
+        ),
+        MockHttpResponse::new(
+            "HTTP/1.1 200 OK",
+            &[("content-type", "image/png")],
+            "preview bytes",
+        ),
+    ]);
+    let mut config = AppConfig::default();
+    config.export.output_path = workspace.path("");
+    config.export.include_document_title = false;
+    let client = ConfluenceClient::new(config.clone()).expect("create client");
+    let base_url = server.base_url();
+
+    let stats = export(
+        &client,
+        &config,
+        ExportScope::Pages(vec![format!(
+            "{base_url}/spaces/TS/pages/347766919/Test+Page"
+        )]),
+    )
+    .await
+    .expect("export page with drawio");
+
+    let requests = server.requests();
+    server.join();
+    assert_eq!(stats.exported, 1);
+    assert_eq!(stats.failed, 0);
+    assert_eq!(requests.len(), 3);
+    assert!(
+        requests[1].starts_with("/GET /download/attachments/347766919/Process.drawio")
+            || requests[1].starts_with("GET /download/attachments/347766919/Process.drawio"),
+        "{requests:?}"
+    );
+    let markdown = workspace.read("TS/Test Page.md");
+    assert!(
+        markdown
+            .contains("![draw.io preview](../Team%20Space/attachments/process-preview.drawio.png)"),
+        "{markdown}"
+    );
+    assert!(
+        markdown.contains("[draw.io source](../Team%20Space/attachments/process-source.drawio)"),
+        "{markdown}"
+    );
+    assert!(
+        markdown.find("![draw.io preview]").expect("preview")
+            < markdown.find("[draw.io source]").expect("source link"),
+        "{markdown}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(workspace.path("Team Space/attachments/process-source.drawio"))
+            .expect("read drawio source"),
+        "<mxfile><diagram>raw drawio</diagram></mxfile>"
+    );
+    assert_eq!(
+        std::fs::read(workspace.path("Team Space/attachments/process-preview.drawio.png"))
+            .expect("read drawio preview"),
+        b"preview bytes"
+    );
+}
+
+#[tokio::test]
+async fn disabled_drawio_export_does_not_download_or_lock_attachments() {
+    let workspace = crate::filesystem::TempWorkspace::new("export-disabled-drawio");
+    let server = MockHttpServer::respond_once(
+        "HTTP/1.1 200 OK",
+        &[("content-type", "application/json")],
+        drawio_page_body(),
+    );
+    let mut config = AppConfig::default();
+    config.export.output_path = workspace.path("");
+    config.export.include_document_title = false;
+    config.export.attachments_export = "disabled".to_string();
+    let client = ConfluenceClient::new(config.clone()).expect("create client");
+    let base_url = server.base_url();
+
+    let stats = export(
+        &client,
+        &config,
+        ExportScope::Pages(vec![format!(
+            "{base_url}/spaces/TS/pages/347766919/Test+Page"
+        )]),
+    )
+    .await
+    .expect("export page with drawio disabled");
+
+    let requests = server.requests();
+    server.join();
+    assert_eq!(stats.exported, 1);
+    assert_eq!(stats.failed, 0);
+    assert_eq!(
+        requests.len(),
+        1,
+        "disabled mode must not download draw.io attachments"
+    );
+    let markdown = workspace.read("TS/Test Page.md");
+    assert!(markdown.contains("Before"), "{markdown}");
+    assert!(markdown.contains("After"), "{markdown}");
+    assert!(!markdown.contains("draw.io source"), "{markdown}");
+    assert!(
+        !workspace
+            .path("Team Space/attachments/process-source.drawio")
+            .exists(),
+        "disabled mode must not write draw.io source attachments"
+    );
+    assert!(
+        !workspace
+            .path("Team Space/attachments/process-preview.drawio.png")
+            .exists(),
+        "disabled mode must not write draw.io preview attachments"
+    );
+    let lockfile = read_lockfile(&workspace);
+    assert_eq!(
+        lockfile["orgs"][base_url.as_str()]["spaces"]["TS"]["pages"]["347766919"]["attachments"]
+            .as_object()
+            .expect("attachments object")
+            .len(),
+        0,
+        "disabled mode records the page but no draw.io attachment lock entries"
+    );
+}
+
+#[tokio::test]
+async fn referenced_drawio_export_matches_source_and_preview_by_diagram_name_without_metadata() {
+    let workspace = crate::filesystem::TempWorkspace::new("export-drawio-name-only-attachments");
+    let server = MockHttpServer::respond_sequence(vec![
+        MockHttpResponse::new(
+            "HTTP/1.1 200 OK",
+            &[("content-type", "application/json")],
+            drawio_page_without_embedded_attachments_body(),
+        ),
+        MockHttpResponse::new(
+            "HTTP/1.1 200 OK",
+            &[("content-type", "application/json")],
+            drawio_name_only_attachment_list_body(),
+        ),
+        MockHttpResponse::new(
+            "HTTP/1.1 200 OK",
+            &[("content-type", "application/octet-stream")],
+            "<mxfile><diagram>raw drawio</diagram></mxfile>",
+        ),
+        MockHttpResponse::new(
+            "HTTP/1.1 200 OK",
+            &[("content-type", "application/octet-stream")],
+            "preview bytes",
+        ),
+    ]);
+    let mut config = AppConfig::default();
+    config.export.output_path = workspace.path("");
+    config.export.include_document_title = false;
+    let client = ConfluenceClient::new(config.clone()).expect("create client");
+    let base_url = server.base_url();
+
+    let stats = export(
+        &client,
+        &config,
+        ExportScope::Pages(vec![format!(
+            "{base_url}/spaces/TS/pages/347766919/Test+Page"
+        )]),
+    )
+    .await
+    .expect("export page with drawio attachments matched by name");
+
+    let requests = server.requests();
+    server.join();
+    assert_eq!(stats.exported, 1);
+    assert_eq!(stats.failed, 0);
+    assert_eq!(requests.len(), 4);
+    assert!(
+        requests[1].starts_with("GET /rest/api/content/347766919/child/attachment?"),
+        "{requests:?}"
+    );
+    let markdown = workspace.read("TS/Test Page.md");
+    assert!(
+        markdown.contains("![draw.io preview](../Team%20Space/attachments/process-preview.png)"),
+        "{markdown}"
+    );
+    assert!(
+        markdown.contains("[draw.io source](../Team%20Space/attachments/process-source)"),
+        "{markdown}"
+    );
+    assert!(
+        markdown.find("![draw.io preview]").expect("preview")
+            < markdown.find("[draw.io source]").expect("source link"),
+        "{markdown}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(workspace.path("Team Space/attachments/process-source"))
+            .expect("read drawio source"),
+        "<mxfile><diagram>raw drawio</diagram></mxfile>"
+    );
+    assert_eq!(
+        std::fs::read(workspace.path("Team Space/attachments/process-preview.png"))
+            .expect("read drawio preview"),
+        b"preview bytes"
+    );
+}
+
+#[tokio::test]
+async fn drawio_export_writes_debug_diagnostics_to_logger() {
+    let workspace = crate::filesystem::TempWorkspace::new("export-drawio-logging");
+    let server = MockHttpServer::respond_sequence(vec![
+        MockHttpResponse::new(
+            "HTTP/1.1 200 OK",
+            &[("content-type", "application/json")],
+            drawio_page_without_embedded_attachments_body(),
+        ),
+        MockHttpResponse::new(
+            "HTTP/1.1 200 OK",
+            &[("content-type", "application/json")],
+            drawio_name_only_attachment_list_body(),
+        ),
+        MockHttpResponse::new(
+            "HTTP/1.1 200 OK",
+            &[("content-type", "application/octet-stream")],
+            "<mxfile><diagram>raw drawio</diagram></mxfile>",
+        ),
+        MockHttpResponse::new(
+            "HTTP/1.1 200 OK",
+            &[("content-type", "application/octet-stream")],
+            "preview bytes",
+        ),
+    ]);
+    let mut config = AppConfig::default();
+    config.export.output_path = workspace.path("");
+    config.export.include_document_title = false;
+    let client = ConfluenceClient::new(config.clone()).expect("create client");
+    let base_url = server.base_url();
+    let mut logger =
+        setup_logging("DEBUG", Some(&workspace.path("cme.log"))).expect("setup logger");
+
+    let stats = export_with_logger(
+        &client,
+        &config,
+        ExportScope::Pages(vec![format!(
+            "{base_url}/spaces/TS/pages/347766919/Test+Page"
+        )]),
+        &mut logger,
+    )
+    .await
+    .expect("export page with drawio logging");
+
+    server.join();
+    assert_eq!(stats.exported, 1);
+    assert_eq!(stats.failed, 0);
+    let log = workspace.read("cme.log");
+    assert!(
+        log.contains("page 'Test Page' has draw.io macro; diagram_names=[Business Process]"),
+        "{log}"
+    );
+    assert!(
+        log.contains("selected draw.io source attachment 'Business Process'"),
+        "{log}"
+    );
+    assert!(
+        log.contains("selected draw.io preview attachment 'Business Process.png'"),
+        "{log}"
+    );
+    assert!(
+        log.contains("rendered draw.io diagram 'Business Process' as source-link"),
+        "{log}"
+    );
+}
+
+#[tokio::test]
+async fn referenced_drawio_export_matches_real_server_shape_without_comment_dependency() {
+    let workspace = crate::filesystem::TempWorkspace::new("export-drawio-real-server-shape");
+    let server = MockHttpServer::respond_sequence(vec![
+        MockHttpResponse::new(
+            "HTTP/1.1 200 OK",
+            &[("content-type", "application/json")],
+            drawio_cyrillic_page_body(),
+        ),
+        MockHttpResponse::new(
+            "HTTP/1.1 200 OK",
+            &[("content-type", "application/json")],
+            drawio_real_server_attachment_list_body(),
+        ),
+        MockHttpResponse::new(
+            "HTTP/1.1 200 OK",
+            &[("content-type", "image/png")],
+            "preview bytes",
+        ),
+        MockHttpResponse::new(
+            "HTTP/1.1 200 OK",
+            &[("content-type", "application/vnd.jgraph.mxfile")],
+            "<mxfile><diagram>raw drawio</diagram></mxfile>",
+        ),
+    ]);
+    let mut config = AppConfig::default();
+    config.export.output_path = workspace.path("");
+    config.export.include_document_title = false;
+    let client = ConfluenceClient::new(config.clone()).expect("create client");
+    let base_url = server.base_url();
+
+    let stats = export(
+        &client,
+        &config,
+        ExportScope::Pages(vec![format!(
+            "{base_url}/spaces/PRAAZL/pages/824326516/Test+Page"
+        )]),
+    )
+    .await
+    .expect("export page with real drawio attachment shape");
+
+    let requests = server.requests();
+    server.join();
+    assert_eq!(stats.exported, 1);
+    assert_eq!(stats.failed, 0);
+    assert_eq!(requests.len(), 4);
+    let markdown = workspace.read("PRAAZL/Test Page.md");
+    assert!(
+        markdown.contains("![draw.io preview](../Team%20Space/attachments/840419804.png)"),
+        "{markdown}"
+    );
+    assert!(
+        markdown.contains("[draw.io source](../Team%20Space/attachments/840419803.drawio)"),
+        "{markdown}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(workspace.path("Team Space/attachments/840419803.drawio"))
+            .expect("read drawio source"),
+        "<mxfile><diagram>raw drawio</diagram></mxfile>"
+    );
+    assert_eq!(
+        std::fs::read(workspace.path("Team Space/attachments/840419804.png"))
+            .expect("read drawio preview"),
+        b"preview bytes"
     );
 }
 
@@ -384,6 +799,24 @@ async fn comments_export_reply_failure_keeps_page_without_sidecar() {
     assert_eq!(requests.len(), 3);
 }
 
+fn page_body(id: &str, title: &str, storage: &str) -> String {
+    format!(
+        r#"{{
+        "id": "{id}",
+        "title": "{title}",
+        "type": "page",
+        "space": {{"key": "TS", "name": "Team Space"}},
+        "body": {{"storage": {{"value": "{storage}"}}}},
+        "version": {{"number": 1}},
+        "ancestors": []
+    }}"#
+    )
+}
+
+fn page_list_body(pages: &[String]) -> String {
+    format!(r#"{{"results": [{}]}}"#, pages.join(","))
+}
+
 fn referenced_attachment_page_body() -> &'static str {
     r#"{
         "id": "347766919",
@@ -426,6 +859,173 @@ fn referenced_attachment_page_body() -> &'static str {
             }
         },
         "ancestors": []
+    }"#
+}
+
+fn drawio_page_body() -> &'static str {
+    r#"{
+        "id": "347766919",
+        "title": "Test Page",
+        "type": "page",
+        "space": {"key": "TS", "name": "Team Space"},
+        "body": {
+            "view": {
+                "value": "<p>Before</p><div data-macro-name=\"drawio\" data-macro-id=\"drawio-1\"></div><p>After</p>"
+            },
+            "storage": {
+                "value": "<ac:structured-macro ac:name=\"drawio\" ac:macro-id=\"drawio-1\"><ac:parameter ac:name=\"diagramName\">Process.drawio</ac:parameter></ac:structured-macro>"
+            },
+            "export_view": {"value": ""},
+            "editor2": {"value": ""}
+        },
+        "version": {"number": 1},
+        "children": {
+            "attachment": {
+                "results": [
+                    {
+                        "id": "drawio-source",
+                        "title": "Process.drawio",
+                        "version": {"number": 2},
+                        "extensions": {
+                            "fileId": "process-source",
+                            "mediaType": "application/vnd.jgraph.mxfile",
+                            "comment": "draw.io diagram"
+                        },
+                        "_links": {
+                            "download": "/download/attachments/347766919/Process.drawio?version=2&api=v2"
+                        }
+                    },
+                    {
+                        "id": "drawio-preview",
+                        "title": "Process.drawio.png",
+                        "version": {"number": 2},
+                        "extensions": {
+                            "fileId": "process-preview",
+                            "mediaType": "image/png",
+                            "comment": "draw.io preview"
+                        },
+                        "_links": {
+                            "download": "/download/attachments/347766919/Process.drawio.png?version=2&api=v2"
+                        }
+                    }
+                ]
+            }
+        },
+        "ancestors": []
+    }"#
+}
+
+fn drawio_page_without_embedded_attachments_body() -> &'static str {
+    r#"{
+        "id": "347766919",
+        "title": "Test Page",
+        "type": "page",
+        "space": {"key": "TS", "name": "Team Space"},
+        "body": {
+            "view": {
+                "value": "<p>Before</p><div data-macro-name=\"drawio\" data-macro-id=\"drawio-1\"></div><p>After</p>"
+            },
+            "storage": {
+                "value": "<ac:structured-macro ac:name=\"drawio\" ac:macro-id=\"drawio-1\"><ac:parameter ac:name=\"diagramName\">Business Process</ac:parameter></ac:structured-macro>"
+            },
+            "export_view": {"value": ""},
+            "editor2": {"value": ""}
+        },
+        "version": {"number": 1},
+        "ancestors": []
+    }"#
+}
+
+fn drawio_name_only_attachment_list_body() -> &'static str {
+    r#"{
+        "limit": 100,
+        "results": [
+            {
+                "id": "drawio-source",
+                "title": "Business Process",
+                "version": {"number": 2},
+                "extensions": {"fileId": "process-source"},
+                "_links": {
+                    "download": "/download/attachments/347766919/Business%20Process?version=2&api=v2"
+                }
+            },
+            {
+                "id": "drawio-preview",
+                "title": "Business Process.png",
+                "version": {"number": 2},
+                "extensions": {"fileId": "process-preview"},
+                "_links": {
+                    "download": "/download/attachments/347766919/Business%20Process.png?version=2&api=v2"
+                }
+            }
+        ]
+    }"#
+}
+
+fn drawio_cyrillic_page_body() -> &'static str {
+    r#"{
+        "id": "824326516",
+        "title": "Test Page",
+        "type": "page",
+        "space": {"key": "PRAAZL", "name": "Team Space"},
+        "body": {
+            "view": {
+                "value": "<p>Before</p><div data-macro-name=\"drawio\" data-macro-id=\"drawio-1\"></div><p>After</p>"
+            },
+            "storage": {
+                "value": "<ac:structured-macro ac:name=\"drawio\" ac:macro-id=\"drawio-1\"><ac:parameter ac:name=\"diagramName\">Точки МТ</ac:parameter></ac:structured-macro>"
+            },
+            "export_view": {"value": ""},
+            "editor2": {"value": ""}
+        },
+        "version": {"number": 1},
+        "ancestors": []
+    }"#
+}
+
+fn drawio_real_server_attachment_list_body() -> &'static str {
+    r#"{
+        "limit": 100,
+        "results": [
+            {
+                "id": "840419804",
+                "type": "attachment",
+                "status": "current",
+                "title": "Точки МТ.png",
+                "version": {"number": 6},
+                "metadata": {
+                    "comment": "not a draw.io marker",
+                    "mediaType": "image/png"
+                },
+                "extensions": {
+                    "mediaType": "image/png",
+                    "fileSize": 120779,
+                    "comment": "not a draw.io marker"
+                },
+                "_links": {
+                    "download": "/download/attachments/824326516/%D0%A2%D0%BE%D1%87%D0%BA%D0%B8%20%D0%9C%D0%A2.png?version=6&modificationDate=1779266019164&api=v2"
+                }
+            },
+            {
+                "id": "840419803",
+                "type": "attachment",
+                "status": "current",
+                "title": "Точки МТ",
+                "version": {"number": 6},
+                "metadata": {
+                    "comment": "not a draw.io marker",
+                    "mediaType": "application/vnd.jgraph.mxfile"
+                },
+                "extensions": {
+                    "mediaType": "application/vnd.jgraph.mxfile",
+                    "fileSize": 9161,
+                    "comment": "not a draw.io marker"
+                },
+                "_links": {
+                    "download": "/download/attachments/824326516/%D0%A2%D0%BE%D1%87%D0%BA%D0%B8%20%D0%9C%D0%A2?version=6&modificationDate=1779266019086&api=v2"
+                }
+            }
+        ]
     }"#
 }
 

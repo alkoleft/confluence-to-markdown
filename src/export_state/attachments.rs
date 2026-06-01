@@ -231,17 +231,19 @@ fn safe_relative_path(path: &str) -> Option<PathBuf> {
     Some(relative)
 }
 
-fn attachment_extension(title: &str, media_type: &str, comment: &str) -> String {
-    match (comment, media_type) {
-        ("draw.io diagram", "application/vnd.jgraph.mxfile") => ".drawio".to_string(),
-        ("draw.io preview", "image/png") => ".drawio.png".to_string(),
-        (_, "image/png") => ".png".to_string(),
-        (_, "image/jpeg" | "image/jpg") => ".jpg".to_string(),
-        (_, "image/gif") => ".gif".to_string(),
-        (_, "image/svg+xml") => ".svg".to_string(),
-        (_, "video/mp4") => ".mp4".to_string(),
-        (_, "application/pdf") => ".pdf".to_string(),
-        (_, "text/plain") => ".txt".to_string(),
+fn attachment_extension(title: &str, media_type: &str, _comment: &str) -> String {
+    if title.trim().to_ascii_lowercase().ends_with(".drawio.png") {
+        return ".drawio.png".to_string();
+    }
+    match media_type {
+        "application/vnd.jgraph.mxfile" => ".drawio".to_string(),
+        "image/png" => ".png".to_string(),
+        "image/jpeg" | "image/jpg" => ".jpg".to_string(),
+        "image/gif" => ".gif".to_string(),
+        "image/svg+xml" => ".svg".to_string(),
+        "video/mp4" => ".mp4".to_string(),
+        "application/pdf" => ".pdf".to_string(),
+        "text/plain" => ".txt".to_string(),
         _ => extension_from_title(title).unwrap_or_default(),
     }
 }

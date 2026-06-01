@@ -113,6 +113,43 @@ fn unknown_or_missing_media_type_preserves_title_extension() {
 }
 
 #[test]
+fn drawio_attachment_extensions_do_not_depend_on_comment() {
+    let mut source = AttachmentPathParts::new(
+        "source-id",
+        "source-file",
+        "Business Process",
+        "application/vnd.jgraph.mxfile",
+        "TS",
+        "Test",
+    );
+    source.comment = "not a draw.io marker";
+    assert_eq!(
+        render_path(
+            "{space_name}/attachments/{attachment_file_id}{attachment_extension}",
+            &source,
+        ),
+        std::path::PathBuf::from("Test/attachments/source-file.drawio")
+    );
+
+    let mut preview = AttachmentPathParts::new(
+        "preview-id",
+        "preview-file",
+        "Business Process.drawio.png",
+        "image/png",
+        "TS",
+        "Test",
+    );
+    preview.comment = "not a draw.io marker";
+    assert_eq!(
+        render_path(
+            "{space_name}/attachments/{attachment_file_id}{attachment_extension}",
+            &preview,
+        ),
+        std::path::PathBuf::from("Test/attachments/preview-file.drawio.png")
+    );
+}
+
+#[test]
 fn remote_attachment_ids_are_sanitized_before_path_rendering() {
     let cases = [
         (
