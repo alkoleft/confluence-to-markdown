@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use reqwest::cookie::{CookieStore, Jar};
-use reqwest::{Client, RequestBuilder};
+use reqwest::{Client, RequestBuilder, StatusCode};
 use serde::Deserialize;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 use url::Url;
@@ -152,7 +152,7 @@ impl ConfluenceClient {
 
     async fn child_pages(&self, base_url: &str, page_id: &str) -> Result<Vec<Page>> {
         let path = format!("/content/{page_id}/child/page");
-        self.paginated_pages(base_url, &path, &[("expand", PAGE_EXPAND)])
+        self.paginated_pages(base_url, &path, &[("expand", PAGE_EXPAND)], Some(page_id))
             .await
             .with_context(|| format!("failed to fetch child pages for page '{page_id}'"))
     }
@@ -166,6 +166,7 @@ impl ConfluenceClient {
                 ("type", "page"),
                 ("expand", PAGE_EXPAND),
             ],
+            None,
         )
         .await
     }
@@ -175,6 +176,7 @@ impl ConfluenceClient {
         base_url: &str,
         path: &str,
         query: &[(&str, &str)],
+        skip_inaccessible_child_listing_for: Option<&str>,
     ) -> Result<Vec<Page>> {
         let mut start = 0_u64;
         let mut pages = Vec::new();
@@ -188,11 +190,21 @@ impl ConfluenceClient {
             for (key, value) in query {
                 request = request.query(&[(*key, *value)]);
             }
-            let page = self
+            let response = self
                 .prepare_request(base_url, request)
                 .await?
                 .send()
-                .await?
+                .await?;
+            if let Some(page_id) = skip_inaccessible_child_listing_for
+                && child_listing_is_inaccessible(response.status())
+            {
+                eprintln!(
+                    "warning: skipping descendants for page '{page_id}' because Confluence returned {} for its child page listing",
+                    response.status()
+                );
+                break;
+            }
+            let page = response
                 .error_for_status()?
                 .json::<ListResponse<ContentResponse>>()
                 .await?;
@@ -1064,6 +1076,10 @@ fn api_v2_url(base_url: &str, path: &str) -> Result<Url> {
         path.trim_start_matches('/')
     ));
     Ok(base)
+}
+
+fn child_listing_is_inaccessible(status: StatusCode) -> bool {
+    matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN)
 }
 
 fn web_url(base_url: &str, path: &str) -> Result<Url> {

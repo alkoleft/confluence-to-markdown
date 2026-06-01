@@ -36,6 +36,10 @@ The system SHALL fetch descendant pages for page-tree exports.
 - **WHEN** the user exports a page with descendants
 - **THEN** the system calls the descendant page endpoint and includes both the root page and returned descendants in the export set.
 
+#### Scenario: Skip inaccessible descendant branch
+- **WHEN** the user exports a page with descendants and Confluence returns `401 Unauthorized` or `403 Forbidden` while fetching one page's child-page listing
+- **THEN** the system skips that page's descendant branch and continues exporting the pages already discovered.
+
 ### Requirement: Space traversal
 The system SHALL fetch pages for an explicitly requested Confluence space.
 

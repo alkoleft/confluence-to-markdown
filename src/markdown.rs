@@ -814,12 +814,69 @@ fn replace_storage_code_macro_placeholders(
 ) -> String {
     let mut output = markdown.to_string();
     for (index, replacement) in preprocessed.replacements.iter().enumerate() {
-        output = output.replace(
+        output = replace_storage_code_macro_placeholder(
+            &output,
             &storage_code_macro_placeholder(&preprocessed.placeholder_prefix, index),
             replacement,
         );
     }
     output
+}
+
+fn replace_storage_code_macro_placeholder(
+    markdown: &str,
+    placeholder: &str,
+    replacement: &str,
+) -> String {
+    let mut output = String::with_capacity(markdown.len() + replacement.len());
+    let mut offset = 0;
+    while let Some(relative_start) = markdown[offset..].find(placeholder) {
+        let start = offset + relative_start;
+        output.push_str(&markdown[offset..start]);
+        trim_trailing_inline_whitespace(&mut output);
+        ensure_markdown_block_boundary(&mut output);
+        output.push_str(replacement);
+
+        offset = start + placeholder.len();
+        consume_placeholder_suffix_whitespace(markdown, &mut offset);
+        if offset < markdown.len() {
+            output.push_str("\n\n");
+        }
+    }
+    output.push_str(&markdown[offset..]);
+    output
+}
+
+fn consume_placeholder_suffix_whitespace(markdown: &str, offset: &mut usize) {
+    while let Some(remaining) = markdown.get(*offset..) {
+        if remaining.starts_with("\r\n") {
+            *offset += 2;
+        } else if matches!(
+            remaining.as_bytes().first(),
+            Some(b'\n' | b'\r' | b' ' | b'\t')
+        ) {
+            *offset += 1;
+        } else {
+            break;
+        }
+    }
+}
+
+fn trim_trailing_inline_whitespace(output: &mut String) {
+    while matches!(output.as_bytes().last(), Some(b' ' | b'\t')) {
+        output.pop();
+    }
+}
+
+fn ensure_markdown_block_boundary(output: &mut String) {
+    if output.is_empty() || output.ends_with("\n\n") {
+        return;
+    }
+    if output.ends_with('\n') {
+        output.push('\n');
+    } else {
+        output.push_str("\n\n");
+    }
 }
 
 fn storage_code_macro_placeholder(placeholder_prefix: &str, index: usize) -> String {

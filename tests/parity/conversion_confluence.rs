@@ -99,6 +99,51 @@ fn code_storage_macro_uses_non_xml_language_parameter() {
 }
 
 #[test]
+fn code_storage_macro_fence_starts_on_new_line_after_inline_title() {
+    let html = r#"<p><strong>Вот итоговый пакет по Пушкину</strong> <ac:structured-macro ac:name="code">
+                    <ac:parameter ac:name="language">xml</ac:parameter>
+                    <ac:plain-text-body><![CDATA[<publishReference/>]]></ac:plain-text-body>
+                </ac:structured-macro></p>"#;
+
+    let result = storage_body_to_markdown(html);
+
+    assert_eq!(
+        result,
+        "**Вот итоговый пакет по Пушкину**\n\n```xml\n<publishReference/>\n```"
+    );
+}
+
+#[test]
+fn code_storage_macro_trims_generated_separator_before_following_text() {
+    let html = r#"<p><ac:structured-macro ac:name="code">
+                    <ac:parameter ac:name="language">xml</ac:parameter>
+                    <ac:plain-text-body><![CDATA[<first/>]]></ac:plain-text-body>
+                </ac:structured-macro> after</p>"#;
+
+    let result = storage_body_to_markdown(html);
+
+    assert_eq!(result, "```xml\n<first/>\n```\n\nafter");
+}
+
+#[test]
+fn code_storage_macro_trims_generated_separators_between_multiple_inline_macros() {
+    let html = r#"<p><ac:structured-macro ac:name="code">
+                    <ac:parameter ac:name="language">xml</ac:parameter>
+                    <ac:plain-text-body><![CDATA[<first/>]]></ac:plain-text-body>
+                </ac:structured-macro> middle <ac:structured-macro ac:name="code">
+                    <ac:parameter ac:name="language">xml</ac:parameter>
+                    <ac:plain-text-body><![CDATA[<second/>]]></ac:plain-text-body>
+                </ac:structured-macro> after</p>"#;
+
+    let result = storage_body_to_markdown(html);
+
+    assert_eq!(
+        result,
+        "```xml\n<first/>\n```\n\nmiddle\n\n```xml\n<second/>\n```\n\nafter"
+    );
+}
+
+#[test]
 fn bracket_notation_is_escaped_without_touching_code_or_links() {
     assert_eq!(
         storage_body_to_markdown("<p>test [R1] test</p>"),

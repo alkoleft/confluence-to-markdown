@@ -84,6 +84,55 @@ async fn pages_with_descendants_recursively_fetches_self_hosted_child_pages() {
 }
 
 #[tokio::test]
+async fn pages_with_descendants_skips_inaccessible_child_page_listing() {
+    let workspace = crate::filesystem::TempWorkspace::new("export-inaccessible-child-pages");
+    let server = MockHttpServer::respond_sequence(vec![
+        MockHttpResponse::new(
+            "HTTP/1.1 200 OK",
+            &[("content-type", "application/json")],
+            &page_body("100", "Root Page", "<p>Root body</p>"),
+        ),
+        MockHttpResponse::new(
+            "HTTP/1.1 200 OK",
+            &[("content-type", "application/json")],
+            &page_list_body(&[page_body("101", "Child Page", "<p>Child body</p>")]),
+        ),
+        MockHttpResponse::new(
+            "HTTP/1.1 401 Unauthorized",
+            &[("content-type", "application/json")],
+            r#"{"message":"Unauthorized"}"#,
+        ),
+    ]);
+    let mut config = AppConfig::default();
+    config.export.output_path = workspace.path("");
+    config.export.include_document_title = false;
+    let client = ConfluenceClient::new(config.clone()).expect("create client");
+    let base_url = server.base_url();
+
+    let stats = export(
+        &client,
+        &config,
+        ExportScope::PagesWithDescendants(vec![format!(
+            "{base_url}/spaces/TS/pages/100/Root+Page"
+        )]),
+    )
+    .await
+    .expect("export accessible part of page tree");
+
+    let requests = server.requests();
+    server.join();
+    assert_eq!(stats.exported, 2);
+    assert_eq!(stats.failed, 0);
+    assert_eq!(requests.len(), 3);
+    assert!(
+        requests[2].starts_with("GET /rest/api/content/101/child/page?"),
+        "{requests:?}"
+    );
+    assert!(workspace.read("TS/Root Page.md").contains("Root body"));
+    assert!(workspace.read("TS/Child Page.md").contains("Child body"));
+}
+
+#[tokio::test]
 async fn default_referenced_attachment_export_rewrites_links_and_writes_selected_file() {
     let workspace = crate::filesystem::TempWorkspace::new("export-referenced-attachments");
     let server = MockHttpServer::respond_sequence(vec![

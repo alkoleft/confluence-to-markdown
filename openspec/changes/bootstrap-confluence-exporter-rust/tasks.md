@@ -19,6 +19,7 @@
 - [x] 3.3 Implement page fetching by id and by title with storage body, version, space, and ancestor expansions.
 - [x] 3.4 Implement descendant page fetching for page-tree exports.
 - [x] 3.5 Implement paginated space page fetching.
+- [x] 3.6 Skip inaccessible child-page listings during descendant traversal while preserving already discovered pages.
 
 ## 4. Markdown Export Output
 
