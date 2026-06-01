@@ -81,6 +81,309 @@ async fn default_referenced_attachment_export_rewrites_links_and_writes_selected
     );
 }
 
+#[tokio::test]
+async fn comments_export_all_writes_inline_then_page_sidecar_with_replies() {
+    let workspace = crate::filesystem::TempWorkspace::new("export-comments-sidecar");
+    let server = MockHttpServer::respond_sequence(vec![
+        MockHttpResponse::new(
+            "HTTP/1.1 200 OK",
+            &[("content-type", "application/json")],
+            comments_page_body(),
+        ),
+        MockHttpResponse::new(
+            "HTTP/1.1 200 OK",
+            &[("content-type", "application/json")],
+            inline_comments_body(),
+        ),
+        MockHttpResponse::new(
+            "HTTP/1.1 200 OK",
+            &[("content-type", "application/json")],
+            &comment_replies_body("inline reply", "Carol", "2026-04-03T11:00:00Z"),
+        ),
+        MockHttpResponse::new(
+            "HTTP/1.1 200 OK",
+            &[("content-type", "application/json")],
+            page_comments_body(),
+        ),
+        MockHttpResponse::new(
+            "HTTP/1.1 200 OK",
+            &[("content-type", "application/json")],
+            page_comment_replies_body(),
+        ),
+    ]);
+    let mut config = AppConfig::default();
+    config.export.output_path = workspace.path("");
+    config.export.include_document_title = false;
+    config.export.comments_export = "all".to_string();
+    let client = ConfluenceClient::new(config.clone()).expect("create client");
+    let base_url = server.base_url();
+
+    let stats = export(
+        &client,
+        &config,
+        ExportScope::Pages(vec![format!("{base_url}/spaces/TEAM/pages/123/My+Page")]),
+    )
+    .await
+    .expect("export page with comments");
+
+    let requests = server.requests();
+    server.join();
+    assert_eq!(stats.exported, 1);
+    assert_eq!(stats.failed, 0);
+    let sidecar = workspace.read("TEAM/My Page.comments.md");
+    assert!(sidecar.contains("confluence_page_id: '123'"), "{sidecar}");
+    assert!(
+        sidecar.contains("confluence_page_title: \"My Page\""),
+        "{sidecar}"
+    );
+    assert!(
+        sidecar.contains(&format!(
+            "confluence_webui_url: \"{base_url}/wiki/spaces/TEAM/pages/123\""
+        )),
+        "{sidecar}"
+    );
+    assert!(sidecar.contains("## Inline comments"), "{sidecar}");
+    assert!(sidecar.contains("## Page comments"), "{sidecar}");
+    assert!(
+        sidecar.find("## Inline comments").expect("inline section")
+            < sidecar.find("## Page comments").expect("page section")
+    );
+    assert!(sidecar.contains("> marked **excerpt**"), "{sidecar}");
+    assert!(sidecar.contains("**Alice** · 2026-04-01"), "{sidecar}");
+    assert!(sidecar.contains("nice"), "{sidecar}");
+    assert!(sidecar.contains("inline reply"), "{sidecar}");
+    assert!(sidecar.contains("### discussion body"), "{sidecar}");
+    assert!(sidecar.contains("**Bob** · 2026-04-02"), "{sidecar}");
+    assert!(sidecar.contains("page reply one"), "{sidecar}");
+    assert!(sidecar.contains("page reply two"), "{sidecar}");
+    assert!(
+        sidecar.find("**Bob**").expect("parent") < sidecar.rfind("**Carol**").expect("first reply")
+    );
+    assert!(
+        sidecar.rfind("**Carol**").expect("first reply")
+            < sidecar.find("**Dave**").expect("second reply")
+    );
+    assert_eq!(requests.len(), 5);
+    assert!(
+        requests[1].contains("location=inline") && requests[3].contains("location=footer"),
+        "{requests:#?}"
+    );
+}
+
+#[tokio::test]
+async fn comments_export_footer_writes_only_page_section_and_fallback_title() {
+    let workspace = crate::filesystem::TempWorkspace::new("export-footer-comments-sidecar");
+    let server = MockHttpServer::respond_sequence(vec![
+        MockHttpResponse::new(
+            "HTTP/1.1 200 OK",
+            &[("content-type", "application/json")],
+            comments_page_body(),
+        ),
+        MockHttpResponse::new(
+            "HTTP/1.1 200 OK",
+            &[("content-type", "application/json")],
+            empty_page_comment_body(),
+        ),
+        MockHttpResponse::new(
+            "HTTP/1.1 200 OK",
+            &[("content-type", "application/json")],
+            empty_comments_body(),
+        ),
+    ]);
+    let mut config = AppConfig::default();
+    config.export.output_path = workspace.path("");
+    config.export.include_document_title = false;
+    config.export.comments_export = "footer".to_string();
+    let client = ConfluenceClient::new(config.clone()).expect("create client");
+    let base_url = server.base_url();
+
+    export(
+        &client,
+        &config,
+        ExportScope::Pages(vec![format!("{base_url}/spaces/TEAM/pages/123/My+Page")]),
+    )
+    .await
+    .expect("export footer comments");
+
+    let requests = server.requests();
+    server.join();
+    let sidecar = workspace.read("TEAM/My Page.comments.md");
+    assert!(sidecar.contains("## Page comments"), "{sidecar}");
+    assert!(!sidecar.contains("## Inline comments"), "{sidecar}");
+    assert!(sidecar.contains("### Comment abcdef12"), "{sidecar}");
+    assert!(!sidecar.contains("\npage_id:"), "{sidecar}");
+    assert!(!sidecar.contains("\npage_title:"), "{sidecar}");
+    assert!(!sidecar.contains("\nsource:"), "{sidecar}");
+    assert_eq!(requests.len(), 3);
+    assert!(requests[1].contains("location=footer"), "{requests:#?}");
+}
+
+#[tokio::test]
+async fn comments_export_inline_writes_no_page_section() {
+    let workspace = crate::filesystem::TempWorkspace::new("export-inline-comments-sidecar");
+    let server = MockHttpServer::respond_sequence(vec![
+        MockHttpResponse::new(
+            "HTTP/1.1 200 OK",
+            &[("content-type", "application/json")],
+            comments_page_body(),
+        ),
+        MockHttpResponse::new(
+            "HTTP/1.1 200 OK",
+            &[("content-type", "application/json")],
+            inline_comments_body(),
+        ),
+        MockHttpResponse::new(
+            "HTTP/1.1 200 OK",
+            &[("content-type", "application/json")],
+            empty_comments_body(),
+        ),
+    ]);
+    let mut config = AppConfig::default();
+    config.export.output_path = workspace.path("");
+    config.export.include_document_title = false;
+    config.export.comments_export = "inline".to_string();
+    let client = ConfluenceClient::new(config.clone()).expect("create client");
+    let base_url = server.base_url();
+
+    export(
+        &client,
+        &config,
+        ExportScope::Pages(vec![format!("{base_url}/spaces/TEAM/pages/123/My+Page")]),
+    )
+    .await
+    .expect("export inline comments");
+
+    let requests = server.requests();
+    server.join();
+    let sidecar = workspace.read("TEAM/My Page.comments.md");
+    assert!(sidecar.contains("## Inline comments"), "{sidecar}");
+    assert!(!sidecar.contains("## Page comments"), "{sidecar}");
+    assert!(sidecar.contains("> marked **excerpt**"), "{sidecar}");
+    assert_eq!(requests.len(), 3);
+    assert!(requests[1].contains("location=inline"), "{requests:#?}");
+}
+
+#[tokio::test]
+async fn comments_export_none_writes_no_sidecar_file() {
+    let workspace = crate::filesystem::TempWorkspace::new("export-no-comments-sidecar");
+    let server = MockHttpServer::respond_once(
+        "HTTP/1.1 200 OK",
+        &[("content-type", "application/json")],
+        comments_page_body(),
+    );
+    let mut config = AppConfig::default();
+    config.export.output_path = workspace.path("");
+    config.export.include_document_title = false;
+    config.export.comments_export = "none".to_string();
+    let client = ConfluenceClient::new(config.clone()).expect("create client");
+    let base_url = server.base_url();
+
+    export(
+        &client,
+        &config,
+        ExportScope::Pages(vec![format!("{base_url}/spaces/TEAM/pages/123/My+Page")]),
+    )
+    .await
+    .expect("export page without comments");
+
+    let requests = server.requests();
+    server.join();
+    assert_eq!(requests.len(), 1);
+    assert!(!workspace.path("TEAM/My Page.comments.md").exists());
+}
+
+#[tokio::test]
+async fn comments_export_fetch_failure_keeps_page_without_sidecar() {
+    let workspace = crate::filesystem::TempWorkspace::new("export-comments-fetch-failure");
+    let server = MockHttpServer::respond_sequence(vec![
+        MockHttpResponse::new(
+            "HTTP/1.1 200 OK",
+            &[("content-type", "application/json")],
+            comments_page_body(),
+        ),
+        MockHttpResponse::new(
+            "HTTP/1.1 500 Internal Server Error",
+            &[("content-type", "text/plain")],
+            "comment service failed",
+        ),
+    ]);
+    let mut config = AppConfig::default();
+    config.export.output_path = workspace.path("");
+    config.export.include_document_title = false;
+    config.export.comments_export = "inline".to_string();
+    let client = ConfluenceClient::new(config.clone()).expect("create client");
+    let base_url = server.base_url();
+
+    let stats = export(
+        &client,
+        &config,
+        ExportScope::Pages(vec![format!("{base_url}/spaces/TEAM/pages/123/My+Page")]),
+    )
+    .await
+    .expect("export page despite optional comment failure");
+
+    let requests = server.requests();
+    server.join();
+    assert_eq!(stats.exported, 1);
+    assert_eq!(stats.failed, 0);
+    assert!(
+        workspace
+            .read("TEAM/My Page.md")
+            .contains("marked **excerpt**")
+    );
+    assert!(!workspace.path("TEAM/My Page.comments.md").exists());
+    assert_eq!(requests.len(), 2);
+    assert!(requests[1].contains("location=inline"), "{requests:#?}");
+}
+
+#[tokio::test]
+async fn comments_export_reply_failure_keeps_page_without_sidecar() {
+    let workspace = crate::filesystem::TempWorkspace::new("export-comments-reply-failure");
+    let server = MockHttpServer::respond_sequence(vec![
+        MockHttpResponse::new(
+            "HTTP/1.1 200 OK",
+            &[("content-type", "application/json")],
+            comments_page_body(),
+        ),
+        MockHttpResponse::new(
+            "HTTP/1.1 200 OK",
+            &[("content-type", "application/json")],
+            inline_comments_body(),
+        ),
+        MockHttpResponse::new(
+            "HTTP/1.1 500 Internal Server Error",
+            &[("content-type", "text/plain")],
+            "reply service failed",
+        ),
+    ]);
+    let mut config = AppConfig::default();
+    config.export.output_path = workspace.path("");
+    config.export.include_document_title = false;
+    config.export.comments_export = "inline".to_string();
+    let client = ConfluenceClient::new(config.clone()).expect("create client");
+    let base_url = server.base_url();
+
+    let stats = export(
+        &client,
+        &config,
+        ExportScope::Pages(vec![format!("{base_url}/spaces/TEAM/pages/123/My+Page")]),
+    )
+    .await
+    .expect("export page despite optional reply failure");
+
+    let requests = server.requests();
+    server.join();
+    assert_eq!(stats.exported, 1);
+    assert_eq!(stats.failed, 0);
+    assert!(
+        workspace
+            .read("TEAM/My Page.md")
+            .contains("marked **excerpt**")
+    );
+    assert!(!workspace.path("TEAM/My Page.comments.md").exists());
+    assert_eq!(requests.len(), 3);
+}
+
 fn referenced_attachment_page_body() -> &'static str {
     r#"{
         "id": "347766919",
@@ -123,6 +426,135 @@ fn referenced_attachment_page_body() -> &'static str {
             }
         },
         "ancestors": []
+    }"#
+}
+
+fn comments_page_body() -> &'static str {
+    r#"{
+        "id": "123",
+        "title": "My Page",
+        "type": "page",
+        "space": {"key": "TEAM", "name": "Team Space"},
+        "body": {
+            "view": {
+                "value": "<p><span class=\"inline-comment-marker\" data-ref=\"ref-1\">marked <strong>excerpt</strong></span></p>"
+            },
+            "storage": {"value": ""},
+            "export_view": {"value": ""},
+            "editor2": {"value": ""}
+        },
+        "version": {"number": 1},
+        "children": {"attachment": {"results": []}},
+        "ancestors": []
+    }"#
+}
+
+fn inline_comments_body() -> &'static str {
+    r#"{
+        "results": [
+            {
+                "id": "c1",
+                "extensions": {
+                    "inlineProperties": {"markerRef": "ref-1"},
+                    "resolution": {"status": "open"}
+                },
+                "history": {
+                    "createdBy": {"displayName": "Alice"},
+                    "createdDate": "2026-04-01T10:00:00Z"
+                },
+                "body": {"view": {"value": "<p>nice</p>"}}
+            }
+        ],
+        "_links": {}
+    }"#
+}
+
+fn page_comments_body() -> &'static str {
+    r#"{
+        "results": [
+            {
+                "id": "p1",
+                "extensions": {"resolution": {"status": "open"}},
+                "history": {
+                    "createdBy": {"displayName": "Bob"},
+                    "createdDate": "2026-04-02T11:00:00Z"
+                },
+                "body": {"view": {"value": "<p>discussion body</p>"}}
+            },
+            {
+                "id": "resolved",
+                "extensions": {"resolution": {"status": "resolved"}},
+                "history": {
+                    "createdBy": {"displayName": "Ignored"},
+                    "createdDate": "2026-04-02T12:00:00Z"
+                },
+                "body": {"view": {"value": "<p>resolved body</p>"}}
+            }
+        ],
+        "_links": {}
+    }"#
+}
+
+fn empty_page_comment_body() -> &'static str {
+    r#"{
+        "results": [
+            {
+                "id": "abcdef1234567",
+                "extensions": {"resolution": {"status": "open"}},
+                "history": {
+                    "createdBy": {"displayName": "Bob"},
+                    "createdDate": "2026-04-02T11:00:00Z"
+                },
+                "body": {"view": {"value": ""}}
+            }
+        ],
+        "_links": {}
+    }"#
+}
+
+fn empty_comments_body() -> &'static str {
+    r#"{"results": [], "_links": {}}"#
+}
+
+fn comment_replies_body(body: &str, author: &str, created: &str) -> String {
+    format!(
+        r#"{{
+        "results": [
+            {{
+                "id": "r1",
+                "history": {{
+                    "createdBy": {{"displayName": "{author}"}},
+                    "createdDate": "{created}"
+                }},
+                "body": {{"view": {{"value": "<p>{body}</p>"}}}}
+            }}
+        ],
+        "_links": {{}}
+    }}"#
+    )
+}
+
+fn page_comment_replies_body() -> &'static str {
+    r#"{
+        "results": [
+            {
+                "id": "r1",
+                "history": {
+                    "createdBy": {"displayName": "Carol"},
+                    "createdDate": "2026-04-03T11:00:00Z"
+                },
+                "body": {"view": {"value": "<p>page reply one</p>"}}
+            },
+            {
+                "id": "r2",
+                "history": {
+                    "createdBy": {"displayName": "Dave"},
+                    "createdDate": "2026-04-03T12:00:00Z"
+                },
+                "body": {"view": {"value": "<p>page reply two</p>"}}
+            }
+        ],
+        "_links": {}
     }"#
 }
 

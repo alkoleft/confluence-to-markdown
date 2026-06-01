@@ -31,8 +31,8 @@
 - [x] 4.5 Port and satisfy `tests/unit/test_plantuml_code_block_detection.py` and `tests/unit/test_plantuml_conversion.py` for PlantUML detection and rendering.
 - [x] 4.6 Port and satisfy `tests/unit/utils/test_drawio_converter.py` for draw.io loading, Mermaid extraction, JSON parsing, and Markdown formatting.
 - [x] 4.7 Port and satisfy `tests/unit/utils/test_table_converter.py` for table conversion.
-- [ ] 4.8 Port and satisfy the conversion-focused cases in `tests/unit/test_confluence.py`: square bracket escaping, anchor links, attachment links, markdown export, error images, image captions, highlights, font colors, status badges, page properties, front matter, inline comments, comments sidecar body, page properties reports, attachment template variables, wiki link disambiguation, and absolute URL page links.
-- [ ] 4.9 Block and report any conversion expectation that requires an unsupported or unsafe transformation instead of weakening the test.
+- [x] 4.8 Port and satisfy the conversion-focused cases in `tests/unit/test_confluence.py`: square bracket escaping, anchor links, attachment links, markdown export, error images, image captions, highlights, font colors, status badges, page properties, front matter, inline comments, comments sidecar body, page properties reports, attachment template variables, wiki link disambiguation, and absolute URL page links.
+- [x] 4.9 Block and report any conversion expectation that requires an unsupported or unsafe transformation instead of weakening the test.
 
 ## 5. Export State And Filesystem Parity
 
@@ -46,8 +46,8 @@
 ## 6. Export Orchestration And Assets
 
 - [x] 6.1 Implement attachment discovery, naming, export-flag handling, file writing, and link rewriting required by ported tests.
-- [ ] 6.2 Implement page comment metadata and sidecar output required by ported tests.
-- [ ] 6.3 Implement page metadata/front matter fields required by ported tests, including Confluence URL handling and inline comment metadata.
+- [x] 6.2 Implement page comment metadata and sidecar output required by ported tests.
+- [x] 6.3 Implement page metadata/front matter fields required by ported tests, including Confluence URL handling and inline comment metadata.
 - [x] 6.4 Implement page properties extraction and Dataview/report rendering required by ported tests.
 - [x] 6.5 Keep page, descendant, and space export orchestration separate from conversion and state modules.
 

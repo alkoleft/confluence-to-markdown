@@ -288,6 +288,103 @@ impl ConfluenceClient {
             .with_context(|| format!("failed to flush attachment '{}'", attachment.title))
     }
 
+    /// Fetch unresolved page comments for the requested Confluence comment location.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the comment request fails or returns invalid JSON.
+    pub async fn page_comments(
+        &self,
+        base_url: &str,
+        page_id: &str,
+        location: CommentLocation,
+    ) -> Result<Vec<PageComment>> {
+        let location_value = location.as_str();
+        let expand = match location {
+            CommentLocation::Inline => {
+                "extensions.inlineProperties,extensions.resolution,body.view,history.createdBy"
+            }
+            CommentLocation::Footer => "extensions.resolution,body.view,history.createdBy",
+        };
+        let path = format!("/content/{page_id}/child/comment");
+        let response = self
+            .comment_pages(
+                base_url,
+                &path,
+                &[
+                    ("location", location_value),
+                    ("expand", expand),
+                    ("limit", "50"),
+                ],
+                true,
+            )
+            .await?;
+        Ok(response)
+    }
+
+    /// Fetch replies for a Confluence comment.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the reply request fails or returns invalid JSON.
+    pub async fn comment_replies(
+        &self,
+        base_url: &str,
+        comment_id: &str,
+    ) -> Result<Vec<PageComment>> {
+        let path = format!("/content/{comment_id}/child/comment");
+        self.comment_pages(
+            base_url,
+            &path,
+            &[("expand", "body.view,history.createdBy"), ("limit", "50")],
+            false,
+        )
+        .await
+    }
+
+    async fn comment_pages(
+        &self,
+        base_url: &str,
+        path: &str,
+        query: &[(&str, &str)],
+        filter_resolved: bool,
+    ) -> Result<Vec<PageComment>> {
+        let mut comments = Vec::new();
+        let mut next_url = Some(api_url(base_url, path)?);
+        let mut first_page = true;
+        while let Some(url) = next_url.take() {
+            let request = if first_page {
+                self.http.get(url).query(query)
+            } else {
+                self.http.get(url)
+            };
+            first_page = false;
+            let response = self
+                .prepare_request(base_url, request)
+                .await?
+                .send()
+                .await?
+                .error_for_status()?
+                .json::<ListResponse<CommentResponse>>()
+                .await?;
+            next_url = response
+                .links
+                .as_ref()
+                .and_then(|links| links.next.as_deref())
+                .filter(|next| !next.is_empty())
+                .map(|next| confluence_link_url(base_url, next))
+                .transpose()?;
+            comments.extend(
+                response
+                    .results
+                    .into_iter()
+                    .filter(|comment| !filter_resolved || comment.is_open())
+                    .map(PageComment::from_response),
+            );
+        }
+        Ok(comments)
+    }
+
     /// Fetch the subset of page IDs that currently exists in Confluence.
     ///
     /// # Errors
@@ -471,6 +568,59 @@ pub struct PageMetadata {
     pub created_by: Option<String>,
     pub last_modified: Option<String>,
     pub last_modified_by: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum CommentLocation {
+    Inline,
+    Footer,
+}
+
+impl CommentLocation {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Inline => "inline",
+            Self::Footer => "footer",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Eq, PartialEq)]
+pub struct PageComment {
+    pub id: String,
+    pub marker_ref: Option<String>,
+    pub body_html: String,
+    pub author: String,
+    pub created_date: String,
+    pub replies: Vec<PageComment>,
+}
+
+impl PageComment {
+    fn from_response(response: CommentResponse) -> Self {
+        let marker_ref = response
+            .extensions
+            .inline_properties
+            .and_then(|properties| properties.marker_ref)
+            .filter(|reference| !reference.is_empty());
+        let body_html = response
+            .body
+            .and_then(|body| body.view)
+            .map_or_else(String::new, |view| view.value);
+        let author = response
+            .history
+            .created_by
+            .display_name
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| "Unknown".to_string());
+        Self {
+            id: response.id,
+            marker_ref,
+            body_html,
+            author,
+            created_date: response.history.created_date.unwrap_or_default(),
+            replies: Vec::new(),
+        }
+    }
 }
 
 impl Page {
@@ -807,6 +957,33 @@ fn web_url(base_url: &str, path: &str) -> Result<Url> {
     Ok(base)
 }
 
+fn confluence_link_url(base_url: &str, link: &str) -> Result<Url> {
+    let base = Url::parse(base_url)?;
+    let url = if let Ok(url) = Url::parse(link) {
+        url
+    } else {
+        let mut join_base = base.clone();
+        let join_base_path = format!("{}/", join_base.path().trim_end_matches('/'));
+        join_base.set_path(&join_base_path);
+        join_base.set_query(None);
+        join_base.set_fragment(None);
+        let base_path = base.path().trim_end_matches('/');
+        let relative_link = if link.starts_with('/')
+            && !base_path.is_empty()
+            && !path_stays_under_base(base.path(), link.split('?').next().unwrap_or(link))
+        {
+            format!("{base_path}/{}", link.trim_start_matches('/'))
+        } else {
+            link.to_string()
+        };
+        join_base.join(&relative_link)?
+    };
+    if !is_within_confluence_base(&base, &url) {
+        anyhow::bail!("Confluence pagination link must stay under base URL '{base_url}': {url}");
+    }
+    Ok(url)
+}
+
 fn attachment_download_request(page: &Page, attachment: &PageAttachment) -> Result<(Url, String)> {
     if let Some(path) = attachment
         .download_path
@@ -1039,6 +1216,62 @@ struct AttachmentExtensions {
 }
 
 #[derive(Debug, Deserialize)]
+struct CommentResponse {
+    id: String,
+    #[serde(default)]
+    extensions: CommentExtensions,
+    #[serde(default)]
+    body: Option<CommentBody>,
+    #[serde(default)]
+    history: CommentHistory,
+}
+
+impl CommentResponse {
+    fn is_open(&self) -> bool {
+        self.extensions
+            .resolution
+            .as_ref()
+            .and_then(|resolution| resolution.status.as_deref())
+            .unwrap_or("open")
+            == "open"
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct CommentExtensions {
+    #[serde(default, rename = "inlineProperties")]
+    inline_properties: Option<CommentInlineProperties>,
+    #[serde(default)]
+    resolution: Option<CommentResolution>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CommentInlineProperties {
+    #[serde(default, rename = "markerRef")]
+    marker_ref: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CommentResolution {
+    #[serde(default)]
+    status: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CommentBody {
+    #[serde(default)]
+    view: Option<BodyRepresentation>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct CommentHistory {
+    #[serde(default, rename = "createdBy")]
+    created_by: VersionUser,
+    #[serde(default, rename = "createdDate")]
+    created_date: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
 struct Links {
     base: Option<String>,
     webui: Option<String>,
@@ -1064,7 +1297,10 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::{ConfluenceRef, Page, PageAttachment, PageMetadata, attachment_download_request};
+    use super::{
+        ConfluenceRef, Page, PageAttachment, PageMetadata, attachment_download_request,
+        confluence_link_url,
+    };
 
     #[test]
     fn parses_cloud_page_url() {
@@ -1173,5 +1409,19 @@ mod tests {
             "https://wiki.example.test/confluence/download/attachments/347766919/Video.mp4"
         );
         assert_eq!(auth_base_url, "https://wiki.example.test/confluence");
+    }
+
+    #[test]
+    fn confluence_link_url_preserves_base_context_for_root_relative_api_links() {
+        let next = confluence_link_url(
+            "https://wiki.example.test/confluence",
+            "/rest/api/content/123/child/comment?start=50&limit=50",
+        )
+        .expect("resolve next link");
+
+        assert_eq!(
+            next.as_str(),
+            "https://wiki.example.test/confluence/rest/api/content/123/child/comment?start=50&limit=50"
+        );
     }
 }

@@ -981,63 +981,63 @@
           "name": "TestInlineCommentsFrontMatter.test_front_matter_uses_confluence_prefix",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
-            "target": "tests/parity/conversion_confluence.rs"
+            "status": "implemented",
+            "target": "tests/parity/export_orchestration.rs"
           }
         },
         {
           "name": "TestPageCommentsSidecarBody.test_only_footer_writes_only_page_section",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
-            "target": "tests/parity/conversion_confluence.rs"
+            "status": "implemented",
+            "target": "tests/parity/export_orchestration.rs"
           }
         },
         {
           "name": "TestPageCommentsSidecarBody.test_all_writes_both_sections_inline_first",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
-            "target": "tests/parity/conversion_confluence.rs"
+            "status": "implemented",
+            "target": "tests/parity/export_orchestration.rs"
           }
         },
         {
           "name": "TestPageCommentsSidecarBody.test_none_writes_no_file",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
-            "target": "tests/parity/conversion_confluence.rs"
+            "status": "implemented",
+            "target": "tests/parity/export_orchestration.rs"
           }
         },
         {
           "name": "TestPageCommentsSidecarBody.test_inline_only_omits_page_section",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
-            "target": "tests/parity/conversion_confluence.rs"
+            "status": "implemented",
+            "target": "tests/parity/export_orchestration.rs"
           }
         },
         {
           "name": "TestPageCommentsSidecarBody.test_page_comment_title_falls_back_to_comment_id",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
-            "target": "tests/parity/conversion_confluence.rs"
+            "status": "implemented",
+            "target": "tests/parity/export_orchestration.rs"
           }
         },
         {
           "name": "TestPageCommentsSidecarBody.test_page_comment_replies_render_under_parent",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
-            "target": "tests/parity/conversion_confluence.rs"
+            "status": "implemented",
+            "target": "tests/parity/export_orchestration.rs"
           }
         },
         {
           "name": "TestPageCommentsSidecarBody.test_fetch_page_comments_filters_resolved",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/conversion_confluence.rs"
           }
         },

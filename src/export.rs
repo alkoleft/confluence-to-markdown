@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result};
 
 use crate::config::AppConfig;
-use crate::confluence::{ConfluenceClient, Page, PageAttachment};
+use crate::confluence::{CommentLocation, ConfluenceClient, Page, PageAttachment, PageComment};
 use crate::export_state::attachments::{
     AttachmentPathParts, AttachmentReference, AttachmentsExportMode, attachments_for_export,
     render_attachment_relative_path,
@@ -19,7 +19,8 @@ use crate::export_state::utilities::{
 use crate::markdown::{
     AttachmentHrefStyle, AttachmentLinkOptions, AttachmentLinkTarget, ConfluenceUrlFrontmatterMode,
     MarkdownConversionOptions, PageLinkOptions, PageMarkdownOptions, PagePropertiesFormat,
-    PagePropertiesReportFormat, PagePropertiesReportOptions, page_to_markdown_with_options,
+    PagePropertiesReportFormat, PagePropertiesReportOptions,
+    render_page_markdown_with_options_and_marker_capture, storage_body_to_markdown,
 };
 use crate::output::save_file;
 
@@ -206,7 +207,89 @@ async fn write_rendered_page(
         config.export.output_path.join(&rendered.relative_path),
         &rendered.markdown,
     )?;
+    write_comments_sidecar(client, config, page, rendered).await?;
     Ok(())
+}
+
+async fn write_comments_sidecar(
+    client: &ConfluenceClient,
+    config: &AppConfig,
+    page: &Page,
+    rendered: &RenderedPageExport<'_>,
+) -> Result<()> {
+    let Some(body) = (match comments_sidecar_body(client, page, rendered).await {
+        Ok(body) => body,
+        Err(error) => {
+            eprintln!("failed to export comments for '{}': {error:#}", page.title);
+            return Ok(());
+        }
+    }) else {
+        return Ok(());
+    };
+
+    save_file(
+        config
+            .export
+            .output_path
+            .join(comments_sidecar_path(&rendered.relative_path)),
+        &body,
+    )?;
+    Ok(())
+}
+
+async fn comments_sidecar_body(
+    client: &ConfluenceClient,
+    page: &Page,
+    rendered: &RenderedPageExport<'_>,
+) -> Result<Option<String>> {
+    let mode = rendered.comments_mode;
+    if mode == CommentsExportMode::None {
+        return Ok(None);
+    }
+
+    let inline_comments = if mode.includes_inline() {
+        comments_with_replies(
+            client,
+            &page.base_url,
+            client
+                .page_comments(&page.base_url, &page.id, CommentLocation::Inline)
+                .await?,
+        )
+        .await?
+    } else {
+        Vec::new()
+    };
+    let page_comments = if mode.includes_footer() {
+        comments_with_replies(
+            client,
+            &page.base_url,
+            client
+                .page_comments(&page.base_url, &page.id, CommentLocation::Footer)
+                .await?,
+        )
+        .await?
+    } else {
+        Vec::new()
+    };
+    Ok(comments_sidecar_markdown(
+        page,
+        &rendered.inline_comment_markers,
+        &inline_comments,
+        &page_comments,
+    ))
+}
+
+async fn comments_with_replies(
+    client: &ConfluenceClient,
+    base_url: &str,
+    comments: Vec<PageComment>,
+) -> Result<Vec<PageComment>> {
+    let mut resolved = Vec::with_capacity(comments.len());
+    for mut comment in comments {
+        comment.replies = client.comment_replies(base_url, &comment.id).await?;
+        resolved.push(comment);
+    }
+    Ok(resolved)
 }
 
 async fn write_attachment_file(
@@ -345,6 +428,13 @@ fn render_page_export<'a>(
             config.export.attachments_export
         )
     })?;
+    let comments_mode = CommentsExportMode::from_config_value(&config.export.comments_export)
+        .with_context(|| {
+            format!(
+                "unsupported export.comments_export '{}'",
+                config.export.comments_export
+            )
+        })?;
     let relative_path = path_renderer.render(page);
     let attachments = attachment_exports(config, page, attachments_export_mode)?;
     let link_targets = attachment_link_targets(config, page)?;
@@ -369,7 +459,7 @@ fn render_page_export<'a>(
             export_path: &attachment.export_path,
         })
         .collect::<Vec<_>>();
-    let markdown = page_to_markdown_with_options(
+    let rendered_markdown = render_page_markdown_with_options_and_marker_capture(
         page,
         PageMarkdownOptions {
             include_document_title: config.export.include_document_title,
@@ -393,10 +483,13 @@ fn render_page_export<'a>(
                 targets: &targets,
             },
         },
+        comments_mode.includes_inline(),
     );
     Ok(RenderedPageExport {
         relative_path,
-        markdown,
+        markdown: rendered_markdown.markdown,
+        inline_comment_markers: rendered_markdown.inline_comment_markers,
+        comments_mode,
         attachments,
     })
 }
@@ -404,6 +497,8 @@ fn render_page_export<'a>(
 struct RenderedPageExport<'a> {
     relative_path: PathBuf,
     markdown: String,
+    inline_comment_markers: BTreeMap<String, String>,
+    comments_mode: CommentsExportMode,
     attachments: Vec<RenderedAttachment<'a>>,
 }
 
@@ -411,6 +506,199 @@ struct RenderedAttachment<'a> {
     attachment: &'a PageAttachment,
     relative_path: PathBuf,
     export_path: String,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CommentsExportMode {
+    None,
+    Inline,
+    Footer,
+    All,
+}
+
+impl CommentsExportMode {
+    fn from_config_value(value: &str) -> Option<Self> {
+        match value {
+            "none" => Some(Self::None),
+            "inline" => Some(Self::Inline),
+            "footer" => Some(Self::Footer),
+            "all" => Some(Self::All),
+            _ => None,
+        }
+    }
+
+    const fn includes_inline(self) -> bool {
+        matches!(self, Self::Inline | Self::All)
+    }
+
+    const fn includes_footer(self) -> bool {
+        matches!(self, Self::Footer | Self::All)
+    }
+}
+
+fn comments_sidecar_markdown(
+    page: &Page,
+    inline_comment_markers: &BTreeMap<String, String>,
+    inline_comments: &[PageComment],
+    page_comments: &[PageComment],
+) -> Option<String> {
+    if inline_comments.is_empty() && page_comments.is_empty() {
+        return None;
+    }
+
+    let mut lines = vec![
+        "---".to_string(),
+        format!("confluence_page_id: '{}'", page.id.replace('\'', "''")),
+        format!(
+            "confluence_page_title: \"{}\"",
+            escape_yaml_double(&page.title)
+        ),
+        format!(
+            "confluence_webui_url: \"{}\"",
+            escape_yaml_double(&comments_sidecar_url(page))
+        ),
+        "---".to_string(),
+        String::new(),
+    ];
+
+    if !inline_comments.is_empty() {
+        lines.push("## Inline comments".to_string());
+        lines.push(String::new());
+        render_inline_comments(&mut lines, inline_comment_markers, inline_comments);
+    }
+    if !page_comments.is_empty() {
+        lines.push("## Page comments".to_string());
+        lines.push(String::new());
+        render_page_comments(&mut lines, page_comments);
+    }
+
+    Some(lines.join("\n"))
+}
+
+fn escape_yaml_double(value: &str) -> String {
+    value.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+fn comments_sidecar_url(page: &Page) -> String {
+    page.web_url
+        .clone()
+        .filter(|url| !url.is_empty())
+        .unwrap_or_else(|| {
+            format!(
+                "{}/wiki/spaces/{}/pages/{}",
+                page.base_url.trim_end_matches('/'),
+                page.space_key,
+                page.id
+            )
+        })
+}
+
+fn render_inline_comments(
+    lines: &mut Vec<String>,
+    inline_comment_markers: &BTreeMap<String, String>,
+    comments: &[PageComment],
+) {
+    for comment in comments {
+        let marked = comment
+            .marker_ref
+            .as_ref()
+            .and_then(|reference| inline_comment_markers.get(reference))
+            .map_or("", String::as_str);
+        let title = short_comment_title(marked).unwrap_or_else(|| {
+            let fallback = comment
+                .marker_ref
+                .as_deref()
+                .unwrap_or("")
+                .chars()
+                .take(8)
+                .collect::<String>();
+            format!("Comment {fallback}")
+        });
+        render_comment_heading(lines, &title);
+        if !marked.is_empty() {
+            for line in marked.lines() {
+                if line.trim().is_empty() {
+                    lines.push(">".to_string());
+                } else {
+                    lines.push(format!("> {line}"));
+                }
+            }
+            lines.push(String::new());
+        }
+        render_comment_body(lines, comment);
+    }
+}
+
+fn render_page_comments(lines: &mut Vec<String>, comments: &[PageComment]) {
+    for comment in comments {
+        let body = storage_body_to_markdown(&comment.body_html);
+        let title = short_comment_title(&body).unwrap_or_else(|| {
+            format!("Comment {}", comment.id.chars().take(8).collect::<String>())
+        });
+        render_comment_heading(lines, &title);
+        render_comment_body_with_markdown(lines, comment, &body);
+    }
+}
+
+fn render_comment_heading(lines: &mut Vec<String>, title: &str) {
+    lines.push(format!("### {title}"));
+    lines.push(String::new());
+}
+
+fn render_comment_body(lines: &mut Vec<String>, comment: &PageComment) {
+    let body = storage_body_to_markdown(&comment.body_html);
+    render_comment_body_with_markdown(lines, comment, &body);
+}
+
+fn render_comment_body_with_markdown(lines: &mut Vec<String>, comment: &PageComment, body: &str) {
+    lines.push(format!(
+        "**{}** · {}",
+        comment.author,
+        comment.created_date.chars().take(10).collect::<String>()
+    ));
+    lines.push(String::new());
+    if !body.is_empty() {
+        lines.push(body.to_string());
+        lines.push(String::new());
+    }
+    for reply in &comment.replies {
+        lines.push(format!(
+            "**{}** · {}",
+            reply.author,
+            reply.created_date.chars().take(10).collect::<String>()
+        ));
+        lines.push(String::new());
+        let reply_body = storage_body_to_markdown(&reply.body_html);
+        if !reply_body.is_empty() {
+            lines.push(reply_body);
+            lines.push(String::new());
+        }
+    }
+}
+
+fn short_comment_title(markdown: &str) -> Option<String> {
+    const MAX_LEN: usize = 60;
+
+    let plain = markdown.split_whitespace().collect::<Vec<_>>().join(" ");
+    if plain.is_empty() {
+        return None;
+    }
+    if plain.chars().count() > MAX_LEN {
+        Some(format!(
+            "{}…",
+            plain.chars().take(MAX_LEN).collect::<String>()
+        ))
+    } else {
+        Some(plain)
+    }
+}
+
+fn comments_sidecar_path(markdown_path: &Path) -> PathBuf {
+    let stem = markdown_path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("page");
+    markdown_path.with_file_name(format!("{stem}.comments.md"))
 }
 
 fn attachment_exports<'a>(

@@ -1,5 +1,7 @@
 use confluence_to_markdown::config::AppConfig;
-use confluence_to_markdown::confluence::{ConfluenceClient, ConfluenceRef, Page, PageMetadata};
+use confluence_to_markdown::confluence::{
+    CommentLocation, ConfluenceClient, ConfluenceRef, Page, PageMetadata,
+};
 use confluence_to_markdown::export_state::attachments::{
     AttachmentPathParts, AttachmentReference, AttachmentsExportMode, attachments_for_export,
     render_attachment_relative_path,
@@ -10,7 +12,8 @@ use confluence_to_markdown::markdown::{
     PageMarkdownOptions, PagePropertiesFormat, PagePropertiesReportFormat,
     PagePropertiesReportOptions, RichFormattingOptions, TableConversionOptions,
     convert_page_properties, page_to_markdown, page_to_markdown_with_options, parse_image_captions,
-    storage_body_to_markdown, storage_body_to_markdown_with_attachment_links,
+    render_page_markdown_with_options, storage_body_to_markdown,
+    storage_body_to_markdown_with_attachment_links,
     storage_body_to_markdown_with_context_and_options, storage_body_to_markdown_with_options,
     storage_body_to_markdown_with_page_links,
 };
@@ -2222,6 +2225,55 @@ fn confluence_frontmatter_yaml_implicit_scalars_remain_strings() {
     assert_eq!(parsed["confluence_space_key"].as_str(), Some("null"));
 }
 
+#[test]
+fn inline_comment_markers_are_collected_for_comment_sidecars() {
+    let page = Page {
+        id: "123".to_string(),
+        title: "My Page".to_string(),
+        space_key: "TEAM".to_string(),
+        space_name: String::new(),
+        page_type: "page".to_string(),
+        html: r#"<p>A <span class="inline-comment-marker" data-ref="ref-1">marked <strong>excerpt</strong></span>.</p>"#
+            .to_string(),
+        body_storage: String::new(),
+        body_export: String::new(),
+        editor2: String::new(),
+        base_url: "https://example.atlassian.net".to_string(),
+        web_url: None,
+        tiny_url: None,
+        version: None,
+        metadata: PageMetadata::default(),
+        ancestors: Vec::new(),
+        attachments: Vec::new(),
+    };
+
+    let rendered = render_page_markdown_with_options(
+        &page,
+        PageMarkdownOptions {
+            include_document_title: false,
+            page_properties_format: PagePropertiesFormat::Table,
+            page_properties_report: PagePropertiesReportOptions::default(),
+            confluence_url_mode: ConfluenceUrlFrontmatterMode::None,
+            include_page_metadata: false,
+            conversion: MarkdownConversionOptions::default(),
+            page_links: PageLinkOptions::disabled(),
+            attachment_links: AttachmentLinkOptions::disabled(),
+        },
+    );
+
+    assert!(
+        rendered.markdown.contains("A marked **excerpt**."),
+        "{rendered:?}"
+    );
+    assert_eq!(
+        rendered
+            .inline_comment_markers
+            .get("ref-1")
+            .map(String::as_str),
+        Some("marked **excerpt**")
+    );
+}
+
 #[tokio::test]
 async fn confluence_response_metadata_populates_page_model() {
     let page_body = r#"{
@@ -2317,6 +2369,170 @@ async fn confluence_response_metadata_populates_page_model() {
     assert_eq!(
         page.metadata.last_modified_by.as_deref(),
         Some("Alex Johnson")
+    );
+}
+
+#[tokio::test]
+async fn confluence_page_comments_filter_resolved_and_map_metadata() {
+    let body = r#"{
+        "results": [
+            {
+                "id": "open1",
+                "extensions": {
+                    "inlineProperties": {"markerRef": "ref-1"},
+                    "resolution": {"status": "open"}
+                },
+                "history": {
+                    "createdBy": {"displayName": "Alice"},
+                    "createdDate": "2026-04-01T10:00:00Z"
+                },
+                "body": {"view": {"value": "<p>open one</p>"}}
+            },
+            {
+                "id": "resolved1",
+                "extensions": {"resolution": {"status": "resolved"}},
+                "history": {
+                    "createdBy": {"displayName": "Bob"},
+                    "createdDate": "2026-04-02T10:00:00Z"
+                },
+                "body": {"view": {"value": "<p>resolved one</p>"}}
+            },
+            {
+                "id": "open2",
+                "extensions": {"resolution": {"status": "open"}},
+                "history": {
+                    "createdBy": {"displayName": "Carol"},
+                    "createdDate": "2026-04-03T10:00:00Z"
+                },
+                "body": {"view": {"value": "<p>open two</p>"}}
+            }
+        ],
+        "_links": {}
+    }"#;
+    let server = crate::http::MockHttpServer::respond_once(
+        "HTTP/1.1 200 OK",
+        &[("content-type", "application/json")],
+        body,
+    );
+    let client =
+        ConfluenceClient::new(AppConfig::default()).expect("create Confluence client for test");
+
+    let comments = client
+        .page_comments(&server.base_url(), "123", CommentLocation::Inline)
+        .await
+        .expect("fetch comments");
+
+    let requests = server.requests();
+    server.join();
+    assert_eq!(comments.len(), 2);
+    assert_eq!(comments[0].id, "open1");
+    assert_eq!(comments[0].marker_ref.as_deref(), Some("ref-1"));
+    assert_eq!(comments[0].author, "Alice");
+    assert_eq!(comments[0].created_date, "2026-04-01T10:00:00Z");
+    assert_eq!(comments[0].body_html, "<p>open one</p>");
+    assert_eq!(comments[1].id, "open2");
+    assert!(
+        requests[0].contains("location=inline")
+            && requests[0].contains("extensions.inlineProperties")
+            && requests[0].contains("extensions.resolution"),
+        "{}",
+        requests[0]
+    );
+}
+
+#[tokio::test]
+async fn confluence_page_comments_follow_same_base_next_links() {
+    let first_page = r#"{
+        "results": [
+            {
+                "id": "open1",
+                "extensions": {"resolution": {"status": "open"}},
+                "history": {
+                    "createdBy": {"displayName": "Alice"},
+                    "createdDate": "2026-04-01T10:00:00Z"
+                },
+                "body": {"view": {"value": "<p>open one</p>"}}
+            }
+        ],
+        "_links": {"next": "/rest/api/content/123/child/comment?start=50&limit=50"}
+    }"#;
+    let second_page = r#"{
+        "results": [
+            {
+                "id": "open2",
+                "extensions": {"resolution": {"status": "open"}},
+                "history": {
+                    "createdBy": {"displayName": "Carol"},
+                    "createdDate": "2026-04-03T10:00:00Z"
+                },
+                "body": {"view": {"value": "<p>open two</p>"}}
+            }
+        ],
+        "_links": {}
+    }"#;
+    let server = crate::http::MockHttpServer::respond_sequence(vec![
+        crate::http::MockHttpResponse::new(
+            "HTTP/1.1 200 OK",
+            &[("content-type", "application/json")],
+            first_page,
+        ),
+        crate::http::MockHttpResponse::new(
+            "HTTP/1.1 200 OK",
+            &[("content-type", "application/json")],
+            second_page,
+        ),
+    ]);
+    let client =
+        ConfluenceClient::new(AppConfig::default()).expect("create Confluence client for test");
+
+    let comments = client
+        .page_comments(&server.base_url(), "123", CommentLocation::Footer)
+        .await
+        .expect("fetch paginated comments");
+
+    let requests = server.requests();
+    server.join();
+    assert_eq!(
+        comments
+            .iter()
+            .map(|comment| comment.id.as_str())
+            .collect::<Vec<_>>(),
+        ["open1", "open2"]
+    );
+    assert!(
+        requests[1].starts_with("GET /rest/api/content/123/child/comment?start=50&limit=50 "),
+        "{}",
+        requests[1]
+    );
+}
+
+#[tokio::test]
+async fn confluence_page_comments_reject_cross_base_next_links() {
+    let first_page = r#"{
+        "results": [],
+        "_links": {"next": "https://evil.example/rest/api/content/123/child/comment?start=50"}
+    }"#;
+    let server = crate::http::MockHttpServer::respond_once(
+        "HTTP/1.1 200 OK",
+        &[("content-type", "application/json")],
+        first_page,
+    );
+    let client =
+        ConfluenceClient::new(AppConfig::default()).expect("create Confluence client for test");
+
+    let error = client
+        .page_comments(&server.base_url(), "123", CommentLocation::Footer)
+        .await
+        .expect_err("cross-base next link must fail before follow-up request");
+
+    let requests = server.requests();
+    server.join();
+    assert_eq!(requests.len(), 1);
+    assert!(
+        error
+            .to_string()
+            .contains("pagination link must stay under base URL"),
+        "{error:#}"
     );
 }
 

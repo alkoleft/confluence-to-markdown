@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use dom_query::Document;
@@ -160,6 +161,12 @@ impl Default for TableConversionOptions {
     }
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RenderedPageMarkdown {
+    pub markdown: String,
+    pub inline_comment_markers: BTreeMap<String, String>,
+}
+
 #[must_use]
 pub fn page_to_markdown(page: &Page, include_document_title: bool) -> String {
     page_to_markdown_with_options(page, PageMarkdownOptions::new(include_document_title))
@@ -167,11 +174,33 @@ pub fn page_to_markdown(page: &Page, include_document_title: bool) -> String {
 
 #[must_use]
 pub fn page_to_markdown_with_options(page: &Page, options: PageMarkdownOptions<'_>) -> String {
+    render_page_markdown_with_options_and_marker_capture(page, options, false).markdown
+}
+
+#[must_use]
+pub fn render_page_markdown_with_options(
+    page: &Page,
+    options: PageMarkdownOptions<'_>,
+) -> RenderedPageMarkdown {
+    render_page_markdown_with_options_and_marker_capture(page, options, true)
+}
+
+#[must_use]
+pub fn render_page_markdown_with_options_and_marker_capture(
+    page: &Page,
+    options: PageMarkdownOptions<'_>,
+    capture_inline_comment_markers: bool,
+) -> RenderedPageMarkdown {
     let page_properties = page_properties::preprocess_page_properties_with_report(
         &page.html,
         options.page_properties_format,
         options.page_properties_report,
     );
+    let inline_comment_markers = if capture_inline_comment_markers {
+        inline_comment_markers(&page_properties.html)
+    } else {
+        BTreeMap::new()
+    };
     let body = storage_body_to_markdown_with_context_options_and_attachment_links(
         &page_properties.html,
         &page.editor2,
@@ -218,7 +247,27 @@ pub fn page_to_markdown_with_options(page: &Page, options: PageMarkdownOptions<'
     }
     output.push_str(&body);
     output.push('\n');
-    output
+    RenderedPageMarkdown {
+        markdown: output,
+        inline_comment_markers,
+    }
+}
+
+fn inline_comment_markers(html: &str) -> BTreeMap<String, String> {
+    let document = Document::fragment(html);
+    let mut markers = BTreeMap::new();
+    for node in document.select(".inline-comment-marker").nodes() {
+        let Some(reference) = node
+            .attr("data-ref")
+            .filter(|reference| !reference.is_empty())
+        else {
+            continue;
+        };
+        markers
+            .entry(reference.to_string())
+            .or_insert_with(|| storage_body_to_markdown(&node.inner_html()));
+    }
+    markers
 }
 
 fn write_page_metadata(
