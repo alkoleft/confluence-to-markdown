@@ -1,11 +1,16 @@
 use confluence_to_markdown::config::AppConfig;
 use confluence_to_markdown::confluence::{ConfluenceClient, ConfluenceRef, Page, PageMetadata};
+use confluence_to_markdown::export_state::attachments::{
+    AttachmentPathParts, AttachmentReference, AttachmentsExportMode, attachments_for_export,
+    render_attachment_relative_path,
+};
 use confluence_to_markdown::markdown::{
-    ConfluenceUrlFrontmatterMode, IncludeMacroMode, MarkdownConversionOptions, PageLinkOptions,
-    PageLinkStyle, PageLinkTarget, PageMarkdownOptions, PagePropertiesFormat,
-    PagePropertiesReportFormat, PagePropertiesReportOptions, RichFormattingOptions,
-    TableConversionOptions, convert_page_properties, page_to_markdown,
-    page_to_markdown_with_options, parse_image_captions, storage_body_to_markdown,
+    AttachmentHrefStyle, AttachmentLinkOptions, AttachmentLinkTarget, ConfluenceUrlFrontmatterMode,
+    IncludeMacroMode, MarkdownConversionOptions, PageLinkOptions, PageLinkStyle, PageLinkTarget,
+    PageMarkdownOptions, PagePropertiesFormat, PagePropertiesReportFormat,
+    PagePropertiesReportOptions, RichFormattingOptions, TableConversionOptions,
+    convert_page_properties, page_to_markdown, page_to_markdown_with_options, parse_image_captions,
+    storage_body_to_markdown, storage_body_to_markdown_with_attachment_links,
     storage_body_to_markdown_with_context_and_options, storage_body_to_markdown_with_options,
     storage_body_to_markdown_with_page_links,
 };
@@ -64,6 +69,434 @@ fn wiki_anchor_links_use_link_text_as_anchor_target() {
     );
 
     assert_eq!(result, "[[#Request Service]]");
+}
+
+#[test]
+fn video_download_link_uses_exported_attachment_path() {
+    let export_path = render_attachment_relative_path(
+        "{space_name}/attachments/{attachment_file_id}{attachment_extension}",
+        &AttachmentPathParts::new(
+            "88888",
+            "f5a14888-2775-4394-b5a4-ac0ffc0c39f5",
+            "Video Agenzia Entrate (2).mp4",
+            "video/mp4",
+            "TS",
+            "Test",
+        ),
+    )
+    .expect("render attachment path")
+    .to_string_lossy()
+    .into_owned();
+    assert_eq!(
+        export_path,
+        "Test/attachments/f5a14888-2775-4394-b5a4-ac0ffc0c39f5.mp4"
+    );
+
+    let targets = [AttachmentLinkTarget {
+        attachment_id: "88888",
+        file_id: "f5a14888-2775-4394-b5a4-ac0ffc0c39f5",
+        title: "Video Agenzia Entrate (2).mp4",
+        export_path: &export_path,
+    }];
+    let result = storage_body_to_markdown_with_attachment_links(
+        concat!(
+            r#"<a href="/wiki/download/attachments/347766919/"#,
+            r#"Video%20Agenzia%20Entrate%20(2).mp4?version=3&amp;api=v2&amp;width=760">"#,
+            "Video Agenzia Entrate (2).mp4</a>"
+        ),
+        AttachmentLinkOptions {
+            href_style: AttachmentHrefStyle::Relative,
+            page_id: "347766919",
+            source_path: Some("Test/Test Page.md"),
+            targets: &targets,
+        },
+    );
+
+    assert_eq!(
+        result,
+        "[Video Agenzia Entrate (2).mp4](attachments/f5a14888-2775-4394-b5a4-ac0ffc0c39f5.mp4)"
+    );
+
+    let page = Page {
+        id: "1".to_string(),
+        title: "Test Page".to_string(),
+        space_key: "TS".to_string(),
+        space_name: String::new(),
+        page_type: "page".to_string(),
+        html: concat!(
+            r#"<a href="/wiki/download/attachments/347766919/"#,
+            r#"Video%20Agenzia%20Entrate%20(2).mp4?version=3&amp;api=v2&amp;width=760">"#,
+            "Video Agenzia Entrate (2).mp4</a>"
+        )
+        .to_string(),
+        body_storage: String::new(),
+        body_export: String::new(),
+        editor2: String::new(),
+        base_url: "https://example.com".to_string(),
+        web_url: None,
+        tiny_url: None,
+        version: None,
+        metadata: PageMetadata::default(),
+        ancestors: Vec::new(),
+        attachments: Vec::new(),
+    };
+    let markdown = page_to_markdown_with_options(
+        &page,
+        PageMarkdownOptions {
+            include_document_title: false,
+            page_properties_format: PagePropertiesFormat::Table,
+            page_properties_report: PagePropertiesReportOptions::default(),
+            confluence_url_mode: ConfluenceUrlFrontmatterMode::None,
+            include_page_metadata: false,
+            conversion: MarkdownConversionOptions::default(),
+            page_links: PageLinkOptions::disabled(),
+            attachment_links: AttachmentLinkOptions {
+                href_style: AttachmentHrefStyle::Relative,
+                page_id: "347766919",
+                source_path: Some("Test/Test Page.md"),
+                targets: &targets,
+            },
+        },
+    );
+    assert!(
+        markdown.contains(
+            "[Video Agenzia Entrate (2).mp4](attachments/f5a14888-2775-4394-b5a4-ac0ffc0c39f5.mp4)"
+        ),
+        "{markdown}"
+    );
+}
+
+#[test]
+fn absolute_attachment_href_uses_root_relative_export_path() {
+    let targets = [AttachmentLinkTarget {
+        attachment_id: "88888",
+        file_id: "f5a14888-2775-4394-b5a4-ac0ffc0c39f5",
+        title: "Video Agenzia Entrate (2).mp4",
+        export_path: "Team Space/attachments/f5a14888-2775-4394-b5a4-ac0ffc0c39f5.mp4",
+    }];
+
+    let result = storage_body_to_markdown_with_attachment_links(
+        concat!(
+            r#"<a href="/wiki/download/attachments/347766919/"#,
+            r#"Video%20Agenzia%20Entrate%20(2).mp4?version=3&amp;api=v2&amp;width=760">"#,
+            "Video Agenzia Entrate (2).mp4</a>"
+        ),
+        AttachmentLinkOptions {
+            href_style: AttachmentHrefStyle::Absolute,
+            page_id: "347766919",
+            source_path: Some("Test/Test Page.md"),
+            targets: &targets,
+        },
+    );
+
+    assert_eq!(
+        result,
+        "[Video Agenzia Entrate (2).mp4](/Team%20Space/attachments/f5a14888-2775-4394-b5a4-ac0ffc0c39f5.mp4)"
+    );
+}
+
+#[test]
+fn wiki_attachment_href_uses_obsidian_attachment_links() {
+    let targets = [AttachmentLinkTarget {
+        attachment_id: "88888",
+        file_id: "f5a14888-2775-4394-b5a4-ac0ffc0c39f5",
+        title: "Video Agenzia Entrate (2).mp4",
+        export_path: "Team Space/attachments/f5a14888-2775-4394-b5a4-ac0ffc0c39f5.mp4",
+    }];
+
+    let result = storage_body_to_markdown_with_attachment_links(
+        concat!(
+            r#"<a href="/wiki/download/attachments/347766919/"#,
+            r#"Video%20Agenzia%20Entrate%20(2).mp4?version=3&amp;api=v2">"#,
+            "Video Agenzia Entrate (2).mp4</a>",
+            r#"<img data-linked-resource-id="88888" alt="Video preview">"#
+        ),
+        AttachmentLinkOptions {
+            href_style: AttachmentHrefStyle::Wiki,
+            page_id: "347766919",
+            source_path: Some("Test/Test Page.md"),
+            targets: &targets,
+        },
+    );
+
+    assert!(
+        result
+            .contains("[[f5a14888-2775-4394-b5a4-ac0ffc0c39f5.mp4|Video Agenzia Entrate (2).mp4]]"),
+        "{result}"
+    );
+    assert!(
+        result.contains("![[f5a14888-2775-4394-b5a4-ac0ffc0c39f5.mp4]]"),
+        "{result}"
+    );
+}
+
+#[test]
+fn attachment_link_placeholder_prefix_ignores_page_text_collisions() {
+    let targets = [AttachmentLinkTarget {
+        attachment_id: "88888",
+        file_id: "f5a14888-2775-4394-b5a4-ac0ffc0c39f5",
+        title: "Video Agenzia Entrate (2).mp4",
+        export_path: "Test/attachments/f5a14888-2775-4394-b5a4-ac0ffc0c39f5.mp4",
+    }];
+    let result = storage_body_to_markdown_with_attachment_links(
+        concat!(
+            "<p>CTM_ATTACHMENT_LINK_PLACEHOLDER_0 ",
+            "CTM_ATTACHMENT_LINK_PLACEHOLDER_0_0__</p>",
+            r#"<p><a href="/wiki/download/attachments/347766919/"#,
+            r#"Video%20Agenzia%20Entrate%20(2).mp4?version=3&amp;api=v2&amp;width=760">"#,
+            "Video Agenzia Entrate (2).mp4</a></p>"
+        ),
+        AttachmentLinkOptions {
+            href_style: AttachmentHrefStyle::Relative,
+            page_id: "347766919",
+            source_path: Some("Test/Test Page.md"),
+            targets: &targets,
+        },
+    );
+
+    assert!(
+        result.contains("CTM_ATTACHMENT_LINK_PLACEHOLDER_0 CTM_ATTACHMENT_LINK_PLACEHOLDER_0_0__"),
+        "{result}"
+    );
+    assert!(
+        result.contains(
+            "[Video Agenzia Entrate (2).mp4](attachments/f5a14888-2775-4394-b5a4-ac0ffc0c39f5.mp4)"
+        ),
+        "{result}"
+    );
+}
+
+#[test]
+fn attachment_links_preserve_square_brackets_in_link_text() {
+    let targets = [AttachmentLinkTarget {
+        attachment_id: "88888",
+        file_id: "q1-final-guid",
+        title: "Q1 [final].png",
+        export_path: "Test/attachments/q1-final-guid.png",
+    }];
+
+    let result = storage_body_to_markdown_with_attachment_links(
+        r#"<a data-linked-resource-id="88888" data-linked-resource-type="attachment" href="/download/attachments/347766919/Q1%20%5Bfinal%5D.png">Q1 [final].png</a>"#,
+        AttachmentLinkOptions {
+            href_style: AttachmentHrefStyle::Relative,
+            page_id: "347766919",
+            source_path: Some("Test/Test Page.md"),
+            targets: &targets,
+        },
+    );
+
+    assert_eq!(result, "[Q1 [final].png](attachments/q1-final-guid.png)");
+}
+
+#[test]
+fn referenced_attachment_selection_matches_body_and_export_view_references() {
+    let by_file_id = AttachmentReference::new("111", "abc-guid-111", "file.png");
+    let by_attachment_id = AttachmentReference::new("99999", "xyz-guid-99", "image.svg");
+    let by_export_id = AttachmentReference::new("88888", "xyz-guid-88", "video.mp4");
+    let by_src_title = AttachmentReference::new("66666", "xyz-guid-66", "MEP-Symbol_CH-REP.svg");
+    let by_encoded_src_title = AttachmentReference::new("55555", "xyz-guid-55", "my video.mp4");
+    let unused = AttachmentReference::new("77777", "xyz-guid-77", "unused.png");
+    let attachments = [
+        by_file_id,
+        by_attachment_id,
+        by_export_id,
+        by_src_title,
+        by_encoded_src_title,
+        unused,
+    ];
+
+    let result = attachments_for_export(
+        AttachmentsExportMode::Referenced,
+        "12345",
+        r#"<img data-media-id="abc-guid-111" src="...">
+           <img data-linked-resource-id="99999" src="...">
+           <img src="/download/attachments/12345/MEP-Symbol_CH-REP.svg?version=1">"#,
+        r#"<a data-linked-resource-id="88888" href="...">video.mp4</a>
+           <img src="/download/attachments/12345/my%20video.mp4">"#,
+        &attachments,
+    );
+
+    assert_eq!(
+        result,
+        vec![
+            by_file_id,
+            by_attachment_id,
+            by_export_id,
+            by_src_title,
+            by_encoded_src_title
+        ]
+    );
+    assert!(!result.contains(&unused));
+
+    assert_eq!(
+        attachments_for_export(
+            AttachmentsExportMode::Referenced,
+            "12345",
+            "no references here",
+            "",
+            &[unused],
+        ),
+        Vec::<AttachmentReference<'_>>::new()
+    );
+    assert_eq!(
+        attachments_for_export(
+            AttachmentsExportMode::All,
+            "12345",
+            "",
+            "",
+            &[by_file_id, unused]
+        ),
+        vec![by_file_id, unused]
+    );
+    assert_eq!(
+        attachments_for_export(
+            AttachmentsExportMode::Disabled,
+            "12345",
+            "",
+            "",
+            &[by_file_id]
+        ),
+        Vec::<AttachmentReference<'_>>::new()
+    );
+    assert_eq!(
+        attachments_for_export(
+            AttachmentsExportMode::Referenced,
+            "12345",
+            r#"<img src="https://cdn.example.com/unused.png">"#,
+            "",
+            &[unused],
+        ),
+        Vec::<AttachmentReference<'_>>::new()
+    );
+    assert_eq!(
+        attachments_for_export(
+            AttachmentsExportMode::Referenced,
+            "12345",
+            r#"<a data-linked-resource-type="page" data-linked-resource-title="unused.png" href="https://cdn.example.com/download/attachments/1/unused.png">doc</a>"#,
+            "",
+            &[unused],
+        ),
+        Vec::<AttachmentReference<'_>>::new()
+    );
+    assert_eq!(
+        attachments_for_export(
+            AttachmentsExportMode::Referenced,
+            "12345",
+            r#"<img src="//cdn.example.com/download/attachments/1/unused.png">"#,
+            "",
+            &[unused],
+        ),
+        Vec::<AttachmentReference<'_>>::new()
+    );
+}
+
+#[test]
+fn referenced_attachment_selection_ignores_other_page_download_urls() {
+    let unused = AttachmentReference::new("77777", "xyz-guid-77", "unused.png");
+
+    assert_eq!(
+        attachments_for_export(
+            AttachmentsExportMode::Referenced,
+            "12345",
+            r#"<img src="/download/attachments/99999/unused.png">"#,
+            "",
+            &[unused],
+        ),
+        Vec::<AttachmentReference<'_>>::new()
+    );
+}
+
+#[test]
+fn external_images_with_matching_filename_are_not_rewritten_as_attachments() {
+    let targets = [AttachmentLinkTarget {
+        attachment_id: "77777",
+        file_id: "xyz-guid-77",
+        title: "unused.png",
+        export_path: "Test/attachments/unused.png",
+    }];
+
+    let result = storage_body_to_markdown_with_attachment_links(
+        r#"<img src="https://cdn.example.com/unused.png" alt="External">"#,
+        AttachmentLinkOptions {
+            href_style: AttachmentHrefStyle::Relative,
+            page_id: "12345",
+            source_path: Some("Test/Test Page.md"),
+            targets: &targets,
+        },
+    );
+
+    assert_eq!(result, "![External](https://cdn.example.com/unused.png)");
+
+    let page_link = storage_body_to_markdown_with_attachment_links(
+        r#"<a data-linked-resource-type="page" data-linked-resource-title="unused.png" href="https://cdn.example.com/download/attachments/1/unused.png">doc</a>"#,
+        AttachmentLinkOptions {
+            href_style: AttachmentHrefStyle::Relative,
+            page_id: "12345",
+            source_path: Some("Test/Test Page.md"),
+            targets: &targets,
+        },
+    );
+
+    assert_eq!(
+        page_link,
+        "[doc](https://cdn.example.com/download/attachments/1/unused.png)"
+    );
+
+    let protocol_relative = storage_body_to_markdown_with_attachment_links(
+        r#"<img src="//cdn.example.com/download/attachments/1/unused.png" alt="External">"#,
+        AttachmentLinkOptions {
+            href_style: AttachmentHrefStyle::Relative,
+            page_id: "12345",
+            source_path: Some("Test/Test Page.md"),
+            targets: &targets,
+        },
+    );
+
+    assert_eq!(
+        protocol_relative,
+        "![External](//cdn.example.com/download/attachments/1/unused.png)"
+    );
+
+    let other_page_attachment = storage_body_to_markdown_with_attachment_links(
+        r#"<a href="/download/attachments/99999/unused.png">unused.png</a>"#,
+        AttachmentLinkOptions {
+            href_style: AttachmentHrefStyle::Relative,
+            page_id: "12345",
+            source_path: Some("Test/Test Page.md"),
+            targets: &targets,
+        },
+    );
+
+    assert_eq!(
+        other_page_attachment,
+        "[unused.png](/download/attachments/99999/unused.png)"
+    );
+}
+
+#[test]
+fn transform_error_image_resolves_attachment_by_encoded_xml() {
+    let targets = [AttachmentLinkTarget {
+        attachment_id: "",
+        file_id: "",
+        title: "MEP-Symbol_CH-REP.svg",
+        export_path: "TEST/attachments/guid123.svg",
+    }];
+    let result = storage_body_to_markdown_with_attachment_links(
+        concat!(
+            r#"<img class="transform-error" "#,
+            r#"data-encoded-xml="%3Cac%3Aimage%3E%3Cri%3Aattachment%20ri%3Afilename%3D%22MEP-Symbol_CH-REP.svg%22%2F%3E%3C%2Fac%3Aimage%3E" "#,
+            r#"src="https://example.com/placeholder/error" title="">"#
+        ),
+        AttachmentLinkOptions {
+            href_style: AttachmentHrefStyle::Relative,
+            page_id: "12345",
+            source_path: Some("TEST/Instructions for Use.md"),
+            targets: &targets,
+        },
+    );
+
+    assert!(!result.contains("placeholder/error"), "{result}");
+    assert!(result.contains("attachments/guid123.svg"), "{result}");
 }
 
 #[test]
@@ -555,6 +988,7 @@ fn page_markdown_applies_page_properties_format_to_real_output() {
         id: "123".to_string(),
         title: "Test Page".to_string(),
         space_key: "TS".to_string(),
+        space_name: String::new(),
         page_type: "page".to_string(),
         html: DETAILS_HTML.to_string(),
         body_storage: String::new(),
@@ -566,6 +1000,7 @@ fn page_markdown_applies_page_properties_format_to_real_output() {
         version: Some(1),
         metadata: PageMetadata::default(),
         ancestors: Vec::new(),
+        attachments: Vec::new(),
     };
 
     let markdown = page_to_markdown_with_options(
@@ -578,6 +1013,7 @@ fn page_markdown_applies_page_properties_format_to_real_output() {
             include_page_metadata: true,
             conversion: MarkdownConversionOptions::default(),
             page_links: PageLinkOptions::disabled(),
+            attachment_links: AttachmentLinkOptions::disabled(),
         },
     );
 
@@ -720,6 +1156,7 @@ fn page_properties_report_dataview_renders_query_from_macro_attributes() {
         id: "42".to_string(),
         title: "Test Page".to_string(),
         space_key: "TS".to_string(),
+        space_name: String::new(),
         page_type: "page".to_string(),
         html: PAGE_PROPERTIES_REPORT_HTML.to_string(),
         body_storage: String::new(),
@@ -731,6 +1168,7 @@ fn page_properties_report_dataview_renders_query_from_macro_attributes() {
         version: Some(1),
         metadata: PageMetadata::default(),
         ancestors: Vec::new(),
+        attachments: Vec::new(),
     };
 
     let markdown = page_to_markdown_with_options(
@@ -747,6 +1185,7 @@ fn page_properties_report_dataview_renders_query_from_macro_attributes() {
             include_page_metadata: false,
             conversion: MarkdownConversionOptions::default(),
             page_links: PageLinkOptions::disabled(),
+            attachment_links: AttachmentLinkOptions::disabled(),
         },
     );
 
@@ -771,6 +1210,7 @@ fn page_properties_report_current_content_ancestor_uses_current_page_folder() {
         id: "99".to_string(),
         title: "Test Page".to_string(),
         space_key: "TS".to_string(),
+        space_name: String::new(),
         page_type: "page".to_string(),
         html: r#"
             <table class="aui metadata-summary-macro null"
@@ -793,6 +1233,7 @@ fn page_properties_report_current_content_ancestor_uses_current_page_folder() {
         version: Some(1),
         metadata: PageMetadata::default(),
         ancestors: Vec::new(),
+        attachments: Vec::new(),
     };
 
     let markdown = page_to_markdown_with_options(
@@ -809,6 +1250,7 @@ fn page_properties_report_current_content_ancestor_uses_current_page_folder() {
             include_page_metadata: false,
             conversion: MarkdownConversionOptions::default(),
             page_links: PageLinkOptions::disabled(),
+            attachment_links: AttachmentLinkOptions::disabled(),
         },
     );
 
@@ -829,6 +1271,7 @@ fn page_properties_report_dataview_accepts_compact_current_parent_cql() {
         id: "42".to_string(),
         title: "Test Page".to_string(),
         space_key: "TS".to_string(),
+        space_name: String::new(),
         page_type: "page".to_string(),
         html: r#"
             <table class="aui metadata-summary-macro null"
@@ -850,6 +1293,7 @@ fn page_properties_report_dataview_accepts_compact_current_parent_cql() {
         version: Some(1),
         metadata: PageMetadata::default(),
         ancestors: Vec::new(),
+        attachments: Vec::new(),
     };
 
     let markdown = page_to_markdown_with_options(
@@ -866,6 +1310,7 @@ fn page_properties_report_dataview_accepts_compact_current_parent_cql() {
             include_page_metadata: false,
             conversion: MarkdownConversionOptions::default(),
             page_links: PageLinkOptions::disabled(),
+            attachment_links: AttachmentLinkOptions::disabled(),
         },
     );
 
@@ -881,6 +1326,7 @@ fn page_properties_report_dataview_omits_current_folder_for_other_parent() {
         id: "42".to_string(),
         title: "Test Page".to_string(),
         space_key: "TS".to_string(),
+        space_name: String::new(),
         page_type: "page".to_string(),
         html: r#"
             <table class="aui metadata-summary-macro null"
@@ -902,6 +1348,7 @@ fn page_properties_report_dataview_omits_current_folder_for_other_parent() {
         version: Some(1),
         metadata: PageMetadata::default(),
         ancestors: Vec::new(),
+        attachments: Vec::new(),
     };
 
     let markdown = page_to_markdown_with_options(
@@ -918,6 +1365,7 @@ fn page_properties_report_dataview_omits_current_folder_for_other_parent() {
             include_page_metadata: false,
             conversion: MarkdownConversionOptions::default(),
             page_links: PageLinkOptions::disabled(),
+            attachment_links: AttachmentLinkOptions::disabled(),
         },
     );
 
@@ -934,6 +1382,7 @@ fn page_properties_report_frozen_keeps_rendered_table() {
         id: "42".to_string(),
         title: "Test Page".to_string(),
         space_key: "TS".to_string(),
+        space_name: String::new(),
         page_type: "page".to_string(),
         html: PAGE_PROPERTIES_REPORT_HTML.to_string(),
         body_storage: String::new(),
@@ -945,6 +1394,7 @@ fn page_properties_report_frozen_keeps_rendered_table() {
         version: Some(1),
         metadata: PageMetadata::default(),
         ancestors: Vec::new(),
+        attachments: Vec::new(),
     };
 
     let markdown = page_to_markdown_with_options(
@@ -961,6 +1411,7 @@ fn page_properties_report_frozen_keeps_rendered_table() {
             include_page_metadata: false,
             conversion: MarkdownConversionOptions::default(),
             page_links: PageLinkOptions::disabled(),
+            attachment_links: AttachmentLinkOptions::disabled(),
         },
     );
 
@@ -978,6 +1429,7 @@ fn page_properties_report_frozen_matches_rendered_table_by_cql() {
         id: "42".to_string(),
         title: "Test Page".to_string(),
         space_key: "TS".to_string(),
+        space_name: String::new(),
         page_type: "page".to_string(),
         html: r#"
             <table class="aui metadata-summary-macro null"
@@ -1005,6 +1457,7 @@ fn page_properties_report_frozen_matches_rendered_table_by_cql() {
         version: Some(1),
         metadata: PageMetadata::default(),
         ancestors: Vec::new(),
+        attachments: Vec::new(),
     };
 
     let markdown = page_to_markdown_with_options(
@@ -1021,6 +1474,7 @@ fn page_properties_report_frozen_matches_rendered_table_by_cql() {
             include_page_metadata: false,
             conversion: MarkdownConversionOptions::default(),
             page_links: PageLinkOptions::disabled(),
+            attachment_links: AttachmentLinkOptions::disabled(),
         },
     );
 
@@ -1276,6 +1730,7 @@ fn frontmatter_contains_confluence_web_url_when_available() {
         id: "123".to_string(),
         title: "Test Page".to_string(),
         space_key: "TS".to_string(),
+        space_name: String::new(),
         page_type: "page".to_string(),
         html: "<p>body</p>".to_string(),
         body_storage: String::new(),
@@ -1287,6 +1742,7 @@ fn frontmatter_contains_confluence_web_url_when_available() {
         version: Some(1),
         metadata: PageMetadata::default(),
         ancestors: Vec::new(),
+        attachments: Vec::new(),
     };
 
     let markdown = page_to_markdown_with_options(
@@ -1299,6 +1755,7 @@ fn frontmatter_contains_confluence_web_url_when_available() {
             include_page_metadata: true,
             conversion: MarkdownConversionOptions::default(),
             page_links: PageLinkOptions::disabled(),
+            attachment_links: AttachmentLinkOptions::disabled(),
         },
     );
 
@@ -1312,6 +1769,7 @@ fn frontmatter_contains_tinyui_or_both_urls_by_mode() {
         id: "123".to_string(),
         title: "Test Page".to_string(),
         space_key: "TS".to_string(),
+        space_name: String::new(),
         page_type: "page".to_string(),
         html: "<p>body</p>".to_string(),
         body_storage: String::new(),
@@ -1323,6 +1781,7 @@ fn frontmatter_contains_tinyui_or_both_urls_by_mode() {
         version: Some(1),
         metadata: PageMetadata::default(),
         ancestors: Vec::new(),
+        attachments: Vec::new(),
     };
 
     let tiny = page_to_markdown_with_options(
@@ -1335,6 +1794,7 @@ fn frontmatter_contains_tinyui_or_both_urls_by_mode() {
             include_page_metadata: true,
             conversion: MarkdownConversionOptions::default(),
             page_links: PageLinkOptions::disabled(),
+            attachment_links: AttachmentLinkOptions::disabled(),
         },
     );
     assert!(tiny.contains("confluence_tinyui_url: https://example.com/x/AbCdEf"));
@@ -1350,6 +1810,7 @@ fn frontmatter_contains_tinyui_or_both_urls_by_mode() {
             include_page_metadata: true,
             conversion: MarkdownConversionOptions::default(),
             page_links: PageLinkOptions::disabled(),
+            attachment_links: AttachmentLinkOptions::disabled(),
         },
     );
     assert!(both.contains("confluence_webui_url"));
@@ -1362,6 +1823,7 @@ fn frontmatter_omits_urls_for_none_empty_or_page_property_override() {
         id: "123".to_string(),
         title: "Test Page".to_string(),
         space_key: "TS".to_string(),
+        space_name: String::new(),
         page_type: "page".to_string(),
         html: "<p>body</p>".to_string(),
         body_storage: String::new(),
@@ -1373,6 +1835,7 @@ fn frontmatter_omits_urls_for_none_empty_or_page_property_override() {
         version: Some(1),
         metadata: PageMetadata::default(),
         ancestors: Vec::new(),
+        attachments: Vec::new(),
     };
     let page_with_property = Page {
         html: r#"
@@ -1397,6 +1860,7 @@ fn frontmatter_omits_urls_for_none_empty_or_page_property_override() {
             include_page_metadata: true,
             conversion: MarkdownConversionOptions::default(),
             page_links: PageLinkOptions::disabled(),
+            attachment_links: AttachmentLinkOptions::disabled(),
         },
     );
     assert!(!none.contains("confluence_webui_url"));
@@ -1416,6 +1880,7 @@ fn frontmatter_omits_urls_for_none_empty_or_page_property_override() {
             include_page_metadata: true,
             conversion: MarkdownConversionOptions::default(),
             page_links: PageLinkOptions::disabled(),
+            attachment_links: AttachmentLinkOptions::disabled(),
         },
     );
     assert!(!empty.contains("confluence_webui_url"));
@@ -1431,6 +1896,7 @@ fn frontmatter_omits_urls_for_none_empty_or_page_property_override() {
             include_page_metadata: true,
             conversion: MarkdownConversionOptions::default(),
             page_links: PageLinkOptions::disabled(),
+            attachment_links: AttachmentLinkOptions::disabled(),
         },
     );
     assert!(overridden.contains("confluence_webui_url: manual-override"));
@@ -1444,6 +1910,7 @@ fn page_metadata_frontmatter_is_configurable_and_skips_empty_fields() {
         id: "123".to_string(),
         title: "Test Page".to_string(),
         space_key: "TEAM".to_string(),
+        space_name: String::new(),
         page_type: "page".to_string(),
         html: "<p>body</p>".to_string(),
         body_storage: String::new(),
@@ -1460,6 +1927,7 @@ fn page_metadata_frontmatter_is_configurable_and_skips_empty_fields() {
             last_modified_by: Some("Alex Johnson".to_string()),
         },
         ancestors: Vec::new(),
+        attachments: Vec::new(),
     };
 
     let disabled = page_to_markdown_with_options(
@@ -1472,6 +1940,7 @@ fn page_metadata_frontmatter_is_configurable_and_skips_empty_fields() {
             include_page_metadata: false,
             conversion: MarkdownConversionOptions::default(),
             page_links: PageLinkOptions::disabled(),
+            attachment_links: AttachmentLinkOptions::disabled(),
         },
     );
     assert!(!disabled.contains("confluence_page_id"));
@@ -1493,6 +1962,7 @@ fn page_metadata_frontmatter_is_configurable_and_skips_empty_fields() {
             include_page_metadata: true,
             conversion: MarkdownConversionOptions::default(),
             page_links: PageLinkOptions::disabled(),
+            attachment_links: AttachmentLinkOptions::disabled(),
         },
     );
     for expected in [
@@ -1526,6 +1996,7 @@ fn page_metadata_frontmatter_is_configurable_and_skips_empty_fields() {
             include_page_metadata: true,
             conversion: MarkdownConversionOptions::default(),
             page_links: PageLinkOptions::disabled(),
+            attachment_links: AttachmentLinkOptions::disabled(),
         },
     );
     assert!(!empty_values.contains("confluence_type"));
@@ -1540,6 +2011,7 @@ fn page_property_metadata_values_take_precedence_over_api_metadata() {
         id: "123".to_string(),
         title: "Test Page".to_string(),
         space_key: "TEAM".to_string(),
+        space_name: String::new(),
         page_type: "page".to_string(),
         html: r#"
             <div data-macro-name="details">
@@ -1566,6 +2038,7 @@ fn page_property_metadata_values_take_precedence_over_api_metadata() {
             last_modified_by: None,
         },
         ancestors: Vec::new(),
+        attachments: Vec::new(),
     };
 
     let markdown = page_to_markdown_with_options(
@@ -1578,6 +2051,7 @@ fn page_property_metadata_values_take_precedence_over_api_metadata() {
             include_page_metadata: true,
             conversion: MarkdownConversionOptions::default(),
             page_links: PageLinkOptions::disabled(),
+            attachment_links: AttachmentLinkOptions::disabled(),
         },
     );
 
@@ -1600,6 +2074,7 @@ fn confluence_frontmatter_values_with_yaml_sensitive_text_remain_valid_yaml() {
         id: "123".to_string(),
         title: "Test Page".to_string(),
         space_key: "TEAM".to_string(),
+        space_name: String::new(),
         page_type: "page".to_string(),
         html: r#"
             <div data-macro-name="details">
@@ -1624,6 +2099,7 @@ fn confluence_frontmatter_values_with_yaml_sensitive_text_remain_valid_yaml() {
             last_modified_by: None,
         },
         ancestors: Vec::new(),
+        attachments: Vec::new(),
     };
 
     let markdown = page_to_markdown_with_options(
@@ -1636,6 +2112,7 @@ fn confluence_frontmatter_values_with_yaml_sensitive_text_remain_valid_yaml() {
             include_page_metadata: true,
             conversion: MarkdownConversionOptions::default(),
             page_links: PageLinkOptions::disabled(),
+            attachment_links: AttachmentLinkOptions::disabled(),
         },
     );
 
@@ -1671,6 +2148,7 @@ fn confluence_frontmatter_values_with_yaml_sensitive_text_remain_valid_yaml() {
             include_page_metadata: true,
             conversion: MarkdownConversionOptions::default(),
             page_links: PageLinkOptions::disabled(),
+            attachment_links: AttachmentLinkOptions::disabled(),
         },
     );
     assert!(api_markdown.contains("confluence_created_by: 'Sam # Creator'"));
@@ -1693,6 +2171,7 @@ fn confluence_frontmatter_yaml_implicit_scalars_remain_strings() {
         id: "123".to_string(),
         title: "Test Page".to_string(),
         space_key: "TEAM".to_string(),
+        space_name: String::new(),
         page_type: "page".to_string(),
         html: r#"
             <div data-macro-name="details">
@@ -1713,6 +2192,7 @@ fn confluence_frontmatter_yaml_implicit_scalars_remain_strings() {
         version: Some(7),
         metadata: PageMetadata::default(),
         ancestors: Vec::new(),
+        attachments: Vec::new(),
     };
 
     let markdown = page_to_markdown_with_options(
@@ -1725,6 +2205,7 @@ fn confluence_frontmatter_yaml_implicit_scalars_remain_strings() {
             include_page_metadata: true,
             conversion: MarkdownConversionOptions::default(),
             page_links: PageLinkOptions::disabled(),
+            attachment_links: AttachmentLinkOptions::disabled(),
         },
     );
 
@@ -1747,7 +2228,7 @@ async fn confluence_response_metadata_populates_page_model() {
         "id": "123",
         "type": "blogpost",
         "title": "Test Page",
-        "space": {"key": "TEAM"},
+        "space": {"key": "TEAM", "name": "Team Space"},
         "body": {
             "storage": {"value": "<p>Hello</p>"},
             "export_view": {"value": "<table class=\"metadata-summary-macro\"><tr><td>Page A</td></tr></table>"}
@@ -1760,6 +2241,22 @@ async fn confluence_response_metadata_populates_page_model() {
         "history": {
             "created": "2024-08-15T08:34:12.000+02:00",
             "createdBy": {"displayName": "Sam Creator"}
+        },
+        "children": {
+            "attachment": {
+                "results": [
+                    {
+                        "id": "88888",
+                        "title": "Video Agenzia Entrate (2)",
+                        "version": {"number": 3},
+                        "extensions": {
+                            "fileId": "f5a14888-2775-4394-b5a4-ac0ffc0c39f5",
+                            "mediaType": "video/mp4",
+                            "comment": "draw.io preview"
+                        }
+                    }
+                ]
+            }
         },
         "ancestors": []
     }"#;
@@ -1790,8 +2287,24 @@ async fn confluence_response_metadata_populates_page_model() {
         "frozen page properties reports require export-view expansion: {}",
         requests[0]
     );
+    assert!(
+        requests[0].contains("children.attachment.metadata")
+            && requests[0].contains("children.attachment.extensions"),
+        "attachment link rewriting requires attachment expansion: {}",
+        requests[0]
+    );
     assert_eq!(page.page_type, "blogpost");
+    assert_eq!(page.space_name, "Team Space");
     assert!(page.body_export.contains("Page A"), "{page:?}");
+    assert_eq!(page.attachments.len(), 1);
+    assert_eq!(page.attachments[0].id, "88888");
+    assert_eq!(
+        page.attachments[0].file_id,
+        "f5a14888-2775-4394-b5a4-ac0ffc0c39f5"
+    );
+    assert_eq!(page.attachments[0].version, Some(3));
+    assert_eq!(page.attachments[0].media_type, "video/mp4");
+    assert_eq!(page.attachments[0].comment, "draw.io preview");
     assert_eq!(
         page.metadata.created.as_deref(),
         Some("2024-08-15T08:34:12.000+02:00")
@@ -1948,6 +2461,7 @@ fn page_markdown_preserves_nested_table_html_in_main_output() {
         id: "123".to_string(),
         title: "Test Page".to_string(),
         space_key: "TS".to_string(),
+        space_name: String::new(),
         page_type: "page".to_string(),
         html: r"
             <table>
@@ -1965,6 +2479,7 @@ fn page_markdown_preserves_nested_table_html_in_main_output() {
         version: Some(1),
         metadata: PageMetadata::default(),
         ancestors: Vec::new(),
+        attachments: Vec::new(),
     };
 
     let markdown = page_to_markdown(&page, false);

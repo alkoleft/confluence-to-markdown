@@ -18,7 +18,7 @@ fn cloud_style_attachment_path_keeps_file_id() {
         "cloud-guid-123"
     );
     assert_eq!(
-        render_attachment_relative_path(
+        render_path(
             "{space_name}/attachments/{attachment_file_id}{attachment_extension}",
             &attachment,
         ),
@@ -35,7 +35,7 @@ fn data_center_attachment_path_falls_back_to_content_id() {
         "content-456"
     );
     assert_eq!(
-        render_attachment_relative_path(
+        render_path(
             "{space_name}/attachments/{attachment_file_id}{attachment_extension}",
             &attachment,
         ),
@@ -51,8 +51,8 @@ fn two_data_center_attachments_get_distinct_paths() {
     let template = "{space_name}/attachments/{attachment_file_id}{attachment_extension}";
 
     assert_ne!(
-        render_attachment_relative_path(template, &first),
-        render_attachment_relative_path(template, &second)
+        render_path(template, &first),
+        render_path(template, &second)
     );
 }
 
@@ -61,7 +61,7 @@ fn empty_optional_document_template_vars_render_empty() {
     let attachment = attachment("content-456", "");
 
     assert_eq!(
-        render_attachment_relative_path(
+        render_path(
             "{homepage_title}{ancestor_titles}{homepage_id}{attachment_file_id}",
             &attachment,
         ),
@@ -75,12 +75,111 @@ fn substituted_values_are_not_reprocessed_as_template_placeholders() {
     attachment.space_name = "{attachment_file_id}";
 
     assert_eq!(
-        render_attachment_relative_path(
+        render_path(
             "{space_name}/attachments/{attachment_file_id}{attachment_extension}",
             &attachment,
         ),
         std::path::PathBuf::from("{attachment_file_id}/attachments/content-456.png")
     );
+}
+
+#[test]
+fn unknown_or_missing_media_type_preserves_title_extension() {
+    let mut docx = AttachmentPathParts::new(
+        "content-456",
+        "cloud-guid-123",
+        "Report Final.docx",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "TS",
+        "Test",
+    );
+    assert_eq!(
+        render_path(
+            "{space_name}/attachments/{attachment_file_id}{attachment_extension}",
+            &docx,
+        ),
+        std::path::PathBuf::from("Test/attachments/cloud-guid-123.docx")
+    );
+
+    docx.media_type = "";
+    docx.title = "Report Final.csv";
+    assert_eq!(
+        render_path(
+            "{space_name}/attachments/{attachment_file_id}{attachment_extension}",
+            &docx,
+        ),
+        std::path::PathBuf::from("Test/attachments/cloud-guid-123.csv")
+    );
+}
+
+#[test]
+fn remote_attachment_ids_are_sanitized_before_path_rendering() {
+    let cases = [
+        (
+            attachment("content-456", "../../../outside"),
+            std::path::PathBuf::from("Test/attachments/_.._.._outside.png"),
+        ),
+        (
+            attachment("content-456", "/tmp/outside"),
+            std::path::PathBuf::from("Test/attachments/_tmp_outside.png"),
+        ),
+        (
+            attachment("content-456", "folder/outside"),
+            std::path::PathBuf::from("Test/attachments/folder_outside.png"),
+        ),
+        (
+            attachment("../content-456", ""),
+            std::path::PathBuf::from("Test/attachments/_content-456.png"),
+        ),
+        (
+            attachment("/content-456", ""),
+            std::path::PathBuf::from("Test/attachments/_content-456.png"),
+        ),
+        (
+            attachment("content/456", ""),
+            std::path::PathBuf::from("Test/attachments/content_456.png"),
+        ),
+    ];
+
+    for (attachment, expected) in cases {
+        let rendered = render_path(
+            "{space_name}/attachments/{attachment_file_id}{attachment_extension}",
+            &attachment,
+        );
+
+        assert_eq!(rendered, expected);
+        assert!(
+            rendered
+                .components()
+                .all(|component| matches!(component, std::path::Component::Normal(_))),
+            "{rendered:?} must remain a plain relative path"
+        );
+    }
+}
+
+#[test]
+fn literal_template_path_traversal_is_rejected() {
+    let attachment = attachment("content-456", "cloud-guid-123");
+
+    for template in [
+        "../leak/{attachment_file_id}{attachment_extension}",
+        "/tmp/{attachment_file_id}{attachment_extension}",
+        "attachments/../../leak/{attachment_file_id}{attachment_extension}",
+    ] {
+        let error = render_attachment_relative_path(template, &attachment)
+            .expect_err("unsafe literal template component must be rejected");
+
+        assert!(
+            error
+                .to_string()
+                .contains("unsafe attachment path template"),
+            "{error}"
+        );
+    }
+}
+
+fn render_path(template: &str, attachment: &AttachmentPathParts<'_>) -> std::path::PathBuf {
+    render_attachment_relative_path(template, attachment).expect("render attachment path")
 }
 
 fn attachment<'a>(attachment_id: &'a str, file_id: &'a str) -> AttachmentPathParts<'a> {

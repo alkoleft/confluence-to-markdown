@@ -155,11 +155,8 @@ pub fn escape_plain_square_brackets(markdown: &str) -> String {
 
         if !in_code
             && ch == '['
-            && let Some(close) = chars[index + 1..]
-                .iter()
-                .position(|candidate| *candidate == ']')
+            && let Some(close) = matching_square_bracket_end(&chars, index)
         {
-            let close = index + 1 + close;
             let is_markdown_link = chars.get(close + 1).is_some_and(|next| *next == '(');
             let is_callout = chars.get(index + 1).is_some_and(|next| *next == '!');
             let is_wiki_link = chars.get(index + 1).is_some_and(|next| *next == '[');
@@ -179,6 +176,29 @@ pub fn escape_plain_square_brackets(markdown: &str) -> String {
     }
 
     output
+}
+
+fn matching_square_bracket_end(chars: &[char], open: usize) -> Option<usize> {
+    let mut depth = 0_u32;
+    let mut index = open;
+    while index < chars.len() {
+        match chars[index] {
+            '\\' => {
+                index += 2;
+                continue;
+            }
+            '[' => depth += 1,
+            ']' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(index);
+                }
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    None
 }
 
 fn mark_element(tag: &str, property: &str, color: &str, inner_html: &str) -> String {

@@ -5,6 +5,7 @@ use quick_html2md::{MarkdownOptions, html_to_markdown_with_options};
 
 use crate::confluence::Page;
 
+mod attachment_links;
 mod drawio;
 mod image_captions;
 mod page_links;
@@ -12,6 +13,7 @@ mod page_properties;
 mod rich_formatting;
 mod tables;
 
+pub use attachment_links::{AttachmentHrefStyle, AttachmentLinkOptions, AttachmentLinkTarget};
 pub use drawio::{
     extract_mermaid_data, format_mermaid_markdown, load_and_parse_drawio, load_drawio_file,
     parse_mermaid_json,
@@ -67,6 +69,7 @@ pub struct PageMarkdownOptions<'a> {
     pub include_page_metadata: bool,
     pub conversion: MarkdownConversionOptions,
     pub page_links: PageLinkOptions<'a>,
+    pub attachment_links: AttachmentLinkOptions<'a>,
 }
 
 impl PageMarkdownOptions<'_> {
@@ -84,6 +87,7 @@ impl PageMarkdownOptions<'_> {
             include_page_metadata: true,
             conversion: MarkdownConversionOptions::default_enabled(),
             page_links: PageLinkOptions::disabled(),
+            attachment_links: AttachmentLinkOptions::disabled(),
         }
     }
 }
@@ -168,13 +172,14 @@ pub fn page_to_markdown_with_options(page: &Page, options: PageMarkdownOptions<'
         options.page_properties_format,
         options.page_properties_report,
     );
-    let body = storage_body_to_markdown_with_context_and_options(
+    let body = storage_body_to_markdown_with_context_options_and_attachment_links(
         &page_properties.html,
         &page.editor2,
         &page.body_storage,
         IncludeMacroMode::Inline,
         options.conversion,
         options.page_links,
+        options.attachment_links,
     );
 
     let mut output = String::new();
@@ -437,6 +442,43 @@ pub fn storage_body_to_markdown_with_context_and_options(
     conversion_options: MarkdownConversionOptions,
     page_links: PageLinkOptions<'_>,
 ) -> String {
+    storage_body_to_markdown_with_context_options_and_attachment_links(
+        html,
+        editor2,
+        body_storage,
+        include_macro_mode,
+        conversion_options,
+        page_links,
+        AttachmentLinkOptions::disabled(),
+    )
+}
+
+#[must_use]
+pub fn storage_body_to_markdown_with_attachment_links(
+    html: &str,
+    attachment_links: AttachmentLinkOptions<'_>,
+) -> String {
+    storage_body_to_markdown_with_context_options_and_attachment_links(
+        html,
+        "",
+        "",
+        IncludeMacroMode::Inline,
+        MarkdownConversionOptions::default(),
+        PageLinkOptions::disabled(),
+        attachment_links,
+    )
+}
+
+#[must_use]
+fn storage_body_to_markdown_with_context_options_and_attachment_links(
+    html: &str,
+    editor2: &str,
+    body_storage: &str,
+    include_macro_mode: IncludeMacroMode,
+    conversion_options: MarkdownConversionOptions,
+    page_links: PageLinkOptions<'_>,
+    attachment_links: AttachmentLinkOptions<'_>,
+) -> String {
     let options = MarkdownOptions::new()
         .include_links(true)
         .include_images(true)
@@ -453,6 +495,8 @@ pub fn storage_body_to_markdown_with_context_and_options(
     let image_captions =
         image_captions::preprocess(&html, body_storage, conversion_options.image_captions);
     let html = image_captions.html.as_ref();
+    let attachment_links = attachment_links::preprocess(html, attachment_links);
+    let html = attachment_links.html.as_ref();
     let page_links = page_links::preprocess(html, page_links);
     let html = page_links.html.as_str();
     let rich_formatting = rich_formatting::preprocess(
@@ -478,6 +522,7 @@ pub fn storage_body_to_markdown_with_context_and_options(
     let markdown = tables::replace_placeholders(markdown.trim(), &table_replacements);
     let markdown = rich_formatting::replace_placeholders(&markdown, &rich_formatting);
     let markdown = page_links::replace_placeholders(&markdown, &page_links);
+    let markdown = attachment_links::replace_placeholders(&markdown, &attachment_links);
     let markdown = image_captions::replace_placeholders(&markdown, &image_captions);
     rich_formatting::escape_plain_square_brackets(markdown.as_ref())
 }
@@ -978,6 +1023,7 @@ mod tests {
             id: "123".to_string(),
             title: "Title".to_string(),
             space_key: "DOC".to_string(),
+            space_name: String::new(),
             page_type: "page".to_string(),
             html: "<p>Hello <strong>world</strong></p>".to_string(),
             body_storage: String::new(),
@@ -989,6 +1035,7 @@ mod tests {
             version: Some(2),
             metadata: PageMetadata::default(),
             ancestors: Vec::new(),
+            attachments: Vec::new(),
         };
 
         let markdown = page_to_markdown(&page, true);
@@ -1029,6 +1076,7 @@ mod tests {
             id: "123".to_string(),
             title: "Title".to_string(),
             space_key: "DOC".to_string(),
+            space_name: String::new(),
             page_type: "page".to_string(),
             html: r#"<span data-macro-name="plantuml"></span>"#.to_string(),
             body_storage: concat!(
@@ -1045,6 +1093,7 @@ mod tests {
             version: None,
             metadata: PageMetadata::default(),
             ancestors: Vec::new(),
+            attachments: Vec::new(),
         };
 
         let markdown = page_to_markdown(&page, false);

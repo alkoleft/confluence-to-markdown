@@ -45,21 +45,21 @@
 
 ## 6. Export Orchestration And Assets
 
-- [ ] 6.1 Implement attachment discovery, naming, export-flag handling, file writing, and link rewriting required by ported tests.
+- [x] 6.1 Implement attachment discovery, naming, export-flag handling, file writing, and link rewriting required by ported tests.
 - [ ] 6.2 Implement page comment metadata and sidecar output required by ported tests.
 - [ ] 6.3 Implement page metadata/front matter fields required by ported tests, including Confluence URL handling and inline comment metadata.
-- [ ] 6.4 Implement page properties extraction and Dataview/report rendering required by ported tests.
-- [ ] 6.5 Keep page, descendant, and space export orchestration separate from conversion and state modules.
+- [x] 6.4 Implement page properties extraction and Dataview/report rendering required by ported tests.
+- [x] 6.5 Keep page, descendant, and space export orchestration separate from conversion and state modules.
 
 ## 7. Verification And Blocking Discipline
 
-- [ ] 7.1 Run the parity inventory check and ensure every upstream test case is mapped.
-- [ ] 7.2 Run all ported parity tests and ensure there are no ignored, unmapped, or failing cases unless the current task is blocked with a detailed report.
-- [ ] 7.3 Run `cargo fmt --check`.
-- [ ] 7.4 Run `cargo test`.
-- [ ] 7.5 Run `cargo clippy --all-targets --all-features`.
-- [ ] 7.6 Run `openspec validate complete-python-exporter-parity --strict`.
-- [ ] 7.7 Run `openspec status --change complete-python-exporter-parity`.
+- [x] 7.1 Run the parity inventory check and ensure every upstream test case is mapped.
+- [x] 7.2 Run all ported parity tests and ensure there are no ignored, unmapped, or failing cases unless the current task is blocked with a detailed report.
+- [x] 7.3 Run `cargo fmt --check`.
+- [x] 7.4 Run `cargo test`.
+- [x] 7.5 Run `cargo clippy --all-targets --all-features`.
+- [x] 7.6 Run `openspec validate complete-python-exporter-parity --strict`.
+- [x] 7.7 Run `openspec status --change complete-python-exporter-parity`.
 
 ## 8. Documentation
 

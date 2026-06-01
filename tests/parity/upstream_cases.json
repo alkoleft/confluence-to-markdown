@@ -365,7 +365,7 @@
           "name": "TestAttachmentLinkConversion.test_video_download_link_uses_exported_attachment_path",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/conversion_confluence.rs"
           }
         },
@@ -381,7 +381,7 @@
           "name": "TestAttachmentsForExport.test_file_id_in_body_included",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/conversion_confluence.rs"
           }
         },
@@ -389,7 +389,7 @@
           "name": "TestAttachmentsForExport.test_attachment_id_in_body_included",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/conversion_confluence.rs"
           }
         },
@@ -397,7 +397,7 @@
           "name": "TestAttachmentsForExport.test_attachment_id_in_body_export_included",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/conversion_confluence.rs"
           }
         },
@@ -405,7 +405,7 @@
           "name": "TestAttachmentsForExport.test_title_in_body_src_url_included",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/conversion_confluence.rs"
           }
         },
@@ -413,7 +413,7 @@
           "name": "TestAttachmentsForExport.test_title_with_spaces_url_encoded_in_body_export_included",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/conversion_confluence.rs"
           }
         },
@@ -421,7 +421,7 @@
           "name": "TestAttachmentsForExport.test_unreferenced_attachment_excluded",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/conversion_confluence.rs"
           }
         },
@@ -429,7 +429,7 @@
           "name": "TestAttachmentsForExport.test_attachments_export_all_returns_all",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/conversion_confluence.rs"
           }
         },
@@ -437,31 +437,31 @@
           "name": "TestAttachmentsExportFlag.test_referenced_default_exports_attachments",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
-            "target": "tests/parity/conversion_confluence.rs"
+            "status": "implemented",
+            "target": "tests/parity/export_orchestration.rs"
           }
         },
         {
           "name": "TestAttachmentsExportFlag.test_disabled_skips_download_and_lockfile",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
-            "target": "tests/parity/conversion_confluence.rs"
+            "status": "implemented",
+            "target": "tests/parity/export_orchestration.rs"
           }
         },
         {
           "name": "TestAttachmentsExportFlag.test_metadata_still_populated_when_disabled",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
-            "target": "tests/parity/conversion_confluence.rs"
+            "status": "implemented",
+            "target": "tests/parity/export_orchestration.rs"
           }
         },
         {
           "name": "TestTransformErrorImg.test_transform_error_resolves_attachment_by_encoded_xml",
           "mapping": {
             "kind": "rust-parity-test",
-            "status": "planned",
+            "status": "implemented",
             "target": "tests/parity/conversion_confluence.rs"
           }
         },

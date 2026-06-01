@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -6,12 +6,12 @@ use anyhow::{Context, Result};
 use reqwest::cookie::{CookieStore, Jar};
 use reqwest::{Client, RequestBuilder};
 use serde::Deserialize;
+use tokio::io::{AsyncWrite, AsyncWriteExt};
 use url::Url;
 
 use crate::config::{ApiDetails, AppConfig, credential_for};
 
-const PAGE_EXPAND: &str =
-    "body.storage,body.view,body.export_view,body.editor2,version,history,space,ancestors";
+const PAGE_EXPAND: &str = "body.storage,body.view,body.export_view,body.editor2,version,history,space,ancestors,children.attachment.metadata,children.attachment.extensions";
 
 #[derive(Debug, Clone)]
 pub struct ConfluenceClient {
@@ -103,7 +103,7 @@ impl ConfluenceClient {
             .error_for_status()?
             .json::<ContentResponse>()
             .await?;
-        Ok(Page::from_response(base_url, response))
+        self.page_from_content_response(base_url, response).await
     }
 
     async fn page_by_title(&self, base_url: &str, space_key: &str, title: &str) -> Result<Page> {
@@ -125,12 +125,12 @@ impl ConfluenceClient {
             .error_for_status()?
             .json::<ListResponse<ContentResponse>>()
             .await?;
-        response
+        let response = response
             .results
             .into_iter()
             .next()
-            .map(|page| Page::from_response(base_url, page))
-            .with_context(|| format!("page '{title}' not found in space '{space_key}'"))
+            .with_context(|| format!("page '{title}' not found in space '{space_key}'"))?;
+        self.page_from_content_response(base_url, response).await
     }
 
     async fn descendants(&self, base_url: &str, page_id: &str) -> Result<Vec<Page>> {
@@ -180,7 +180,7 @@ impl ConfluenceClient {
                 .await?;
             let count = page.results.len();
             for response in page.results {
-                pages.push(Page::from_response(base_url, response));
+                pages.push(self.page_from_content_response(base_url, response).await?);
             }
             if count < 100 {
                 break;
@@ -188,6 +188,173 @@ impl ConfluenceClient {
             start += 100;
         }
         Ok(pages)
+    }
+
+    async fn page_from_content_response(
+        &self,
+        base_url: &str,
+        response: ContentResponse,
+    ) -> Result<Page> {
+        let attachments_may_continue = response
+            .children
+            .as_ref()
+            .and_then(|children| children.attachment.as_ref())
+            .is_some_and(ListResponse::may_continue);
+        let mut page = Page::from_response(base_url, response);
+        if attachments_may_continue {
+            page.attachments = self.attachments_for_page(base_url, &page.id).await?;
+        }
+        Ok(page)
+    }
+
+    async fn attachments_for_page(
+        &self,
+        base_url: &str,
+        page_id: &str,
+    ) -> Result<Vec<PageAttachment>> {
+        let mut start = 0_u64;
+        let mut attachments = Vec::new();
+        loop {
+            let url = api_url(base_url, &format!("/content/{page_id}/child/attachment"))?;
+            let start_text = start.to_string();
+            let response = self
+                .prepare_request(
+                    base_url,
+                    self.http.get(url).query(&[
+                        ("limit", "100"),
+                        ("start", &start_text),
+                        ("expand", "metadata,extensions"),
+                    ]),
+                )
+                .await?
+                .send()
+                .await?
+                .error_for_status()?
+                .json::<ListResponse<AttachmentResponse>>()
+                .await?;
+            let may_continue = response.may_continue();
+            let count = response.results.len();
+            attachments.extend(
+                response
+                    .results
+                    .into_iter()
+                    .map(PageAttachment::from_response),
+            );
+            if !may_continue || count == 0 {
+                break;
+            }
+            start += count as u64;
+        }
+        Ok(attachments)
+    }
+
+    /// Download a page attachment.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the attachment download URL cannot be built or the HTTP request fails.
+    pub async fn download_attachment_to_writer<W>(
+        &self,
+        page: &Page,
+        attachment: &PageAttachment,
+        writer: &mut W,
+    ) -> Result<()>
+    where
+        W: AsyncWrite + Unpin,
+    {
+        let (url, auth_base_url) = attachment_download_request(page, attachment)?;
+        let request = self
+            .prepare_request(&auth_base_url, self.http.get(url))
+            .await?;
+        let mut response = request
+            .send()
+            .await
+            .with_context(|| format!("failed to download attachment '{}'", attachment.title))?
+            .error_for_status()
+            .with_context(|| format!("attachment download failed for '{}'", attachment.title))?;
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .with_context(|| format!("failed to read attachment '{}'", attachment.title))?
+        {
+            writer
+                .write_all(&chunk)
+                .await
+                .with_context(|| format!("failed to write attachment '{}'", attachment.title))?;
+        }
+        writer
+            .flush()
+            .await
+            .with_context(|| format!("failed to flush attachment '{}'", attachment.title))
+    }
+
+    /// Fetch the subset of page IDs that currently exists in Confluence.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the existence-check request fails.
+    pub async fn existing_page_ids(
+        &self,
+        base_url: &str,
+        page_ids: &[String],
+    ) -> Result<BTreeSet<String>> {
+        if page_ids.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        if self.config.connection_config.use_v2_api {
+            self.existing_page_ids_v2(base_url, page_ids).await
+        } else {
+            self.existing_page_ids_cql(base_url, page_ids).await
+        }
+    }
+
+    async fn existing_page_ids_v2(
+        &self,
+        base_url: &str,
+        page_ids: &[String],
+    ) -> Result<BTreeSet<String>> {
+        let url = api_v2_url(base_url, "/pages")?;
+        let limit = page_ids.len().to_string();
+        let mut query = page_ids
+            .iter()
+            .map(|id| ("id", id.as_str()))
+            .collect::<Vec<_>>();
+        query.push(("limit", limit.as_str()));
+        let response = self
+            .prepare_request(base_url, self.http.get(url).query(&query))
+            .await?
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<ListResponse<PageIdResponse>>()
+            .await?;
+        Ok(response.results.into_iter().map(|page| page.id).collect())
+    }
+
+    async fn existing_page_ids_cql(
+        &self,
+        base_url: &str,
+        page_ids: &[String],
+    ) -> Result<BTreeSet<String>> {
+        let url = api_url(base_url, "/content/search")?;
+        let cql = format!("id in ({})", page_ids.join(","));
+        let limit = page_ids.len().to_string();
+        let response = self
+            .prepare_request(
+                base_url,
+                self.http.get(url).query(&[
+                    ("cql", cql.as_str()),
+                    ("limit", limit.as_str()),
+                    ("fields", "id"),
+                ]),
+            )
+            .await?
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<ListResponse<PageIdResponse>>()
+            .await?;
+        Ok(response.results.into_iter().map(|page| page.id).collect())
     }
 
     async fn prepare_request(
@@ -272,6 +439,7 @@ pub struct Page {
     pub id: String,
     pub title: String,
     pub space_key: String,
+    pub space_name: String,
     pub page_type: String,
     pub html: String,
     pub body_storage: String,
@@ -283,6 +451,18 @@ pub struct Page {
     pub version: Option<u64>,
     pub metadata: PageMetadata,
     pub ancestors: Vec<String>,
+    pub attachments: Vec<PageAttachment>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageAttachment {
+    pub id: String,
+    pub file_id: String,
+    pub title: String,
+    pub version: Option<u64>,
+    pub media_type: String,
+    pub comment: String,
+    pub download_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -298,9 +478,13 @@ impl Page {
         let id = response.id;
         let title = response.title;
         let page_type = response.content_type.unwrap_or_default();
-        let space_key = response
-            .space
-            .map_or_else(|| "UNKNOWN".to_string(), |space| space.key);
+        let (space_key, space_name) = response.space.map_or_else(
+            || ("UNKNOWN".to_string(), "UNKNOWN".to_string()),
+            |space| {
+                let name = space.name.unwrap_or_else(|| space.key.clone());
+                (space.key, name)
+            },
+        );
         let (html, body_storage, body_export, editor2) = response.body.map_or_else(
             || (String::new(), String::new(), String::new(), String::new()),
             |body| {
@@ -350,10 +534,21 @@ impl Page {
             .into_iter()
             .map(|ancestor| ancestor.title)
             .collect();
+        let attachments = response
+            .children
+            .and_then(|children| children.attachment)
+            .map_or_else(Vec::new, |attachments| {
+                attachments
+                    .results
+                    .into_iter()
+                    .map(PageAttachment::from_response)
+                    .collect()
+            });
         Self {
             id,
             title,
             space_key,
+            space_name,
             page_type,
             html,
             body_storage,
@@ -365,6 +560,45 @@ impl Page {
             version,
             metadata,
             ancestors,
+            attachments,
+        }
+    }
+}
+
+impl PageAttachment {
+    fn from_response(response: AttachmentResponse) -> Self {
+        let AttachmentResponse {
+            id,
+            title,
+            version,
+            metadata,
+            extensions,
+            links,
+        } = response;
+        let media_type = extensions
+            .as_ref()
+            .and_then(|extensions| extensions.media_type.clone())
+            .or_else(|| {
+                metadata
+                    .as_ref()
+                    .and_then(|metadata| metadata.media_type.clone())
+            })
+            .unwrap_or_default();
+        let comment = extensions
+            .as_ref()
+            .and_then(|extensions| extensions.comment.clone())
+            .or_else(|| metadata.and_then(|metadata| metadata.comment))
+            .unwrap_or_default();
+        Self {
+            id,
+            file_id: extensions
+                .and_then(|extensions| extensions.file_id)
+                .unwrap_or_default(),
+            title,
+            version: version.map(|version| version.number),
+            media_type,
+            comment,
+            download_path: links.and_then(|links| links.download),
         }
     }
 }
@@ -551,11 +785,85 @@ fn api_url(base_url: &str, path: &str) -> Result<Url> {
     Ok(base)
 }
 
+fn api_v2_url(base_url: &str, path: &str) -> Result<Url> {
+    let mut base = Url::parse(base_url)?;
+    let prefix = if is_cloud_url(&base) && !base.path().contains("/ex/confluence/") {
+        "wiki/api/v2"
+    } else {
+        "api/v2"
+    };
+    let base_path = base.path().trim_end_matches('/');
+    base.set_path(&format!(
+        "{base_path}/{prefix}/{}",
+        path.trim_start_matches('/')
+    ));
+    Ok(base)
+}
+
 fn web_url(base_url: &str, path: &str) -> Result<Url> {
     let mut base = Url::parse(base_url)?;
     let base_path = base.path().trim_end_matches('/');
     base.set_path(&format!("{base_path}/{}", path.trim_start_matches('/')));
     Ok(base)
+}
+
+fn attachment_download_request(page: &Page, attachment: &PageAttachment) -> Result<(Url, String)> {
+    if let Some(path) = attachment
+        .download_path
+        .as_deref()
+        .filter(|path| !path.is_empty())
+    {
+        if let Ok(url) = Url::parse(path) {
+            if !is_within_confluence_base(&Url::parse(&page.base_url)?, &url) {
+                anyhow::bail!(
+                    "attachment download URL for '{}' must stay under Confluence base URL '{}': {url}",
+                    attachment.title,
+                    page.base_url
+                );
+            }
+            return Ok((url, page.base_url.clone()));
+        }
+
+        let url = Url::parse(&join_web_url(&page.base_url, path))
+            .with_context(|| format!("invalid attachment download path '{path}'"))?;
+        if !is_within_confluence_base(&Url::parse(&page.base_url)?, &url) {
+            anyhow::bail!(
+                "attachment download URL for '{}' must stay under Confluence base URL '{}': {url}",
+                attachment.title,
+                page.base_url
+            );
+        }
+        return Ok((url, page.base_url.clone()));
+    }
+
+    let mut url = Url::parse(&page.base_url)?;
+    url.path_segments_mut()
+        .map_err(|()| anyhow::anyhow!("base URL cannot be used for attachment downloads"))?
+        .extend(["download", "attachments", &page.id, &attachment.title]);
+    url.query_pairs_mut().append_pair("api", "v2");
+    Ok((url, page.base_url.clone()))
+}
+
+fn is_same_origin(left: &Url, right: &Url) -> bool {
+    left.scheme() == right.scheme()
+        && left.host_str() == right.host_str()
+        && left.port_or_known_default() == right.port_or_known_default()
+}
+
+fn is_within_confluence_base(base: &Url, candidate: &Url) -> bool {
+    is_same_origin(base, candidate) && path_stays_under_base(base.path(), candidate.path())
+}
+
+fn path_stays_under_base(base_path: &str, candidate_path: &str) -> bool {
+    let base_path = base_path.trim_matches('/');
+    if base_path.is_empty() {
+        return true;
+    }
+    let candidate_path = candidate_path.trim_matches('/');
+    candidate_path == base_path
+        || candidate_path
+            .strip_prefix(base_path)
+            .is_some_and(|suffix| suffix.starts_with('/'))
 }
 
 fn is_cloud_base_url(base_url: &str) -> bool {
@@ -583,6 +891,31 @@ fn join_web_url(base_url: &str, path: &str) -> String {
 #[derive(Debug, Deserialize)]
 struct ListResponse<T> {
     results: Vec<T>,
+    #[serde(default)]
+    limit: Option<usize>,
+    #[serde(
+        default,
+        rename = "_links",
+        deserialize_with = "deserialize_optional_links"
+    )]
+    links: Option<Links>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PageIdResponse {
+    id: String,
+}
+
+impl<T> ListResponse<T> {
+    fn may_continue(&self) -> bool {
+        self.links
+            .as_ref()
+            .and_then(|links| links.next.as_deref())
+            .is_some_and(|next| !next.is_empty())
+            || self
+                .limit
+                .is_some_and(|limit| limit > 0 && self.results.len() >= limit)
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -601,6 +934,8 @@ struct ContentResponse {
     history: Option<History>,
     #[serde(default)]
     ancestors: Vec<Ancestor>,
+    #[serde(default)]
+    children: Option<ContentChildren>,
     #[serde(
         default,
         rename = "_links",
@@ -612,6 +947,8 @@ struct ContentResponse {
 #[derive(Debug, Deserialize)]
 struct Space {
     key: String,
+    #[serde(default)]
+    name: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -660,10 +997,54 @@ struct Ancestor {
 }
 
 #[derive(Debug, Deserialize)]
+struct ContentChildren {
+    #[serde(default)]
+    attachment: Option<ListResponse<AttachmentResponse>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AttachmentResponse {
+    id: String,
+    title: String,
+    #[serde(default)]
+    version: Option<Version>,
+    #[serde(default)]
+    metadata: Option<AttachmentMetadata>,
+    #[serde(default)]
+    extensions: Option<AttachmentExtensions>,
+    #[serde(
+        default,
+        rename = "_links",
+        deserialize_with = "deserialize_optional_links"
+    )]
+    links: Option<Links>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AttachmentMetadata {
+    #[serde(default, rename = "mediaType")]
+    media_type: Option<String>,
+    #[serde(default)]
+    comment: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AttachmentExtensions {
+    #[serde(default, rename = "fileId")]
+    file_id: Option<String>,
+    #[serde(default, rename = "mediaType")]
+    media_type: Option<String>,
+    #[serde(default)]
+    comment: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
 struct Links {
     base: Option<String>,
     webui: Option<String>,
     tinyui: Option<String>,
+    download: Option<String>,
+    next: Option<String>,
 }
 
 fn deserialize_optional_links<'de, D>(
@@ -683,7 +1064,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::ConfluenceRef;
+    use super::{ConfluenceRef, Page, PageAttachment, PageMetadata, attachment_download_request};
 
     #[test]
     fn parses_cloud_page_url() {
@@ -706,5 +1087,91 @@ mod tests {
         assert_eq!(reference.base_url, "https://wiki.example.test/confluence");
         assert_eq!(reference.space_key.as_deref(), Some("ABC"));
         assert_eq!(reference.page_title.as_deref(), Some("Home"));
+    }
+
+    #[test]
+    fn attachment_download_request_rejects_absolute_url_outside_context_path() {
+        let page = Page {
+            id: "347766919".to_string(),
+            title: "Test Page".to_string(),
+            space_key: "TS".to_string(),
+            space_name: "Team Space".to_string(),
+            page_type: "page".to_string(),
+            html: String::new(),
+            body_storage: String::new(),
+            body_export: String::new(),
+            editor2: String::new(),
+            base_url: "https://wiki.example.test/confluence".to_string(),
+            web_url: None,
+            tiny_url: None,
+            version: None,
+            metadata: PageMetadata::default(),
+            ancestors: Vec::new(),
+            attachments: Vec::new(),
+        };
+        let attachment = PageAttachment {
+            id: "88888".to_string(),
+            file_id: "video-guid".to_string(),
+            title: "Video.mp4".to_string(),
+            version: None,
+            media_type: "video/mp4".to_string(),
+            comment: String::new(),
+            download_path: Some(
+                "https://wiki.example.test/jira/download/attachments/347766919/Video.mp4"
+                    .to_string(),
+            ),
+        };
+
+        let error = attachment_download_request(&page, &attachment).expect_err("reject URL");
+
+        assert!(
+            error
+                .to_string()
+                .contains("must stay under Confluence base URL"),
+            "{error:#}"
+        );
+    }
+
+    #[test]
+    fn attachment_download_request_allows_absolute_url_inside_context_path() {
+        let page = Page {
+            id: "347766919".to_string(),
+            title: "Test Page".to_string(),
+            space_key: "TS".to_string(),
+            space_name: "Team Space".to_string(),
+            page_type: "page".to_string(),
+            html: String::new(),
+            body_storage: String::new(),
+            body_export: String::new(),
+            editor2: String::new(),
+            base_url: "https://wiki.example.test/confluence".to_string(),
+            web_url: None,
+            tiny_url: None,
+            version: None,
+            metadata: PageMetadata::default(),
+            ancestors: Vec::new(),
+            attachments: Vec::new(),
+        };
+        let attachment = PageAttachment {
+            id: "88888".to_string(),
+            file_id: "video-guid".to_string(),
+            title: "Video.mp4".to_string(),
+            version: None,
+            media_type: "video/mp4".to_string(),
+            comment: String::new(),
+            download_path: Some(
+                "https://wiki.example.test/confluence/download/attachments/347766919/Video.mp4"
+                    .to_string(),
+            ),
+        };
+
+        let (download_url, auth_base_url) =
+            attachment_download_request(&page, &attachment).expect("build request");
+
+        assert_eq!(
+            download_url.as_str(),
+            "https://wiki.example.test/confluence/download/attachments/347766919/Video.mp4"
+        );
+        assert_eq!(auth_base_url, "https://wiki.example.test/confluence");
     }
 }

@@ -71,6 +71,7 @@ pub struct LockfileManager {
     all_entries_snapshot: BTreeMap<PageLockKey, PageEntry>,
     seen_page_ids: BTreeSet<String>,
     seen_pages: BTreeSet<PageLockKey>,
+    dirty: bool,
 }
 
 #[derive(Debug)]
@@ -316,6 +317,7 @@ impl LockfileManager {
             all_entries_snapshot: BTreeMap::new(),
             seen_page_ids: BTreeSet::new(),
             seen_pages: BTreeSet::new(),
+            dirty: false,
         }
     }
 
@@ -332,6 +334,7 @@ impl LockfileManager {
             all_entries_snapshot,
             seen_page_ids: BTreeSet::new(),
             seen_pages: BTreeSet::new(),
+            dirty: false,
         }
     }
 
@@ -377,6 +380,45 @@ impl LockfileManager {
         self.lock = Some(updated_lock);
         self.seen_page_ids.insert(page.id.clone());
         self.seen_pages.insert(page.key());
+        self.dirty = false;
+        Ok(())
+    }
+
+    pub fn stage_page(
+        &mut self,
+        page: &PageLockRecord,
+        attachment_entries: BTreeMap<String, AttachmentEntry>,
+    ) {
+        let Some(lock) = self.lock.as_mut() else {
+            return;
+        };
+
+        lock.add_page(page, attachment_entries);
+        self.seen_page_ids.insert(page.id.clone());
+        self.seen_pages.insert(page.key());
+        self.dirty = true;
+    }
+
+    /// Persist staged page records once after an export batch.
+    ///
+    /// # Errors
+    ///
+    /// Returns filesystem or serialization errors from saving the lockfile.
+    pub fn save(&mut self) -> Result<()> {
+        if !self.dirty {
+            return Ok(());
+        }
+        let Some(lockfile_path) = self.lockfile_path.clone() else {
+            self.dirty = false;
+            return Ok(());
+        };
+        let Some(lock) = self.lock.as_mut() else {
+            self.dirty = false;
+            return Ok(());
+        };
+
+        lock.save(&lockfile_path, &BTreeSet::new())?;
+        self.dirty = false;
         Ok(())
     }
 
@@ -502,7 +544,7 @@ impl LockfileManager {
             }
         };
 
-        if !removed_ids.is_empty() {
+        if !removed_ids.is_empty() || !staged_removals.is_empty() {
             let mut updated_lock = lock.clone();
             if let Err(error) = updated_lock.save(&lockfile_path, &removed_ids) {
                 restore_staged_removals(&staged_removals);
@@ -514,6 +556,7 @@ impl LockfileManager {
                 return Err(error);
             }
             self.lock = Some(updated_lock);
+            self.dirty = false;
         }
 
         for staged_removal in staged_removals {

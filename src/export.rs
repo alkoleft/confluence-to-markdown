@@ -1,22 +1,31 @@
-use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 
 use crate::config::AppConfig;
-use crate::confluence::{ConfluenceClient, Page};
+use crate::confluence::{ConfluenceClient, Page, PageAttachment};
+use crate::export_state::attachments::{
+    AttachmentPathParts, AttachmentReference, AttachmentsExportMode, attachments_for_export,
+    render_attachment_relative_path,
+};
+use crate::export_state::lockfile::{
+    AttachmentEntry, LockfileManager, PageLockKey, PageLockRecord,
+};
 use crate::export_state::utilities::{
     FilenameSanitizationOptions, parse_encode_setting, sanitize_filename_with_encode_map,
 };
 use crate::markdown::{
-    ConfluenceUrlFrontmatterMode, MarkdownConversionOptions, PageLinkOptions, PageMarkdownOptions,
-    PagePropertiesFormat, PagePropertiesReportFormat, PagePropertiesReportOptions,
-    page_to_markdown_with_options,
+    AttachmentHrefStyle, AttachmentLinkOptions, AttachmentLinkTarget, ConfluenceUrlFrontmatterMode,
+    MarkdownConversionOptions, PageLinkOptions, PageMarkdownOptions, PagePropertiesFormat,
+    PagePropertiesReportFormat, PagePropertiesReportOptions, page_to_markdown_with_options,
 };
 use crate::output::save_file;
 
 const EXPORT_PATH_SEGMENT_ENCODING: &str =
     r#""<":"_",">":"_",":":"_","\"":"_","/":"_","\\":"_","|":"_","?":"_","*":"_","[":"_","]":"_""#;
+const CQL_EXISTENCE_CHECK_BATCH_SIZE: usize = 25;
 
 #[derive(Debug)]
 pub enum ExportScope {
@@ -48,10 +57,15 @@ pub async fn export(
         &config.export.page_path,
         filename_length_limit(config.export.filename_length),
     );
+    let mut lockfile =
+        LockfileManager::init(&config.export.output_path, &config.export.lockfile_name);
 
     for page in pages {
-        match export_page_with_path_renderer(config, &page, &path_renderer) {
-            Ok(()) => stats.exported += 1,
+        match export_page_with_path_renderer(client, config, &page, &path_renderer, &mut lockfile)
+            .await
+        {
+            Ok(true) => stats.exported += 1,
+            Ok(false) => {}
             Err(error) => {
                 stats.failed += 1;
                 eprintln!("failed to export '{}': {error:#}", page.title);
@@ -59,7 +73,73 @@ pub async fn export(
         }
     }
 
+    lockfile.save()?;
+    if config.export.cleanup_stale {
+        let deleted_pages = deleted_pages_for_cleanup(client, config, &lockfile).await;
+        lockfile.remove_pages(&deleted_pages)?;
+    }
+
     Ok(stats)
+}
+
+async fn deleted_pages_for_cleanup(
+    client: &ConfluenceClient,
+    config: &AppConfig,
+    lockfile: &LockfileManager,
+) -> BTreeSet<PageLockKey> {
+    let unseen_pages = lockfile.unseen_pages().into_iter().collect::<Vec<_>>();
+    if unseen_pages.is_empty() {
+        return BTreeSet::new();
+    }
+
+    let batch_size = cleanup_batch_size(config);
+    let mut pages_by_base_url = BTreeMap::<String, Vec<PageLockKey>>::new();
+    for page in unseen_pages {
+        pages_by_base_url
+            .entry(page.base_url.clone())
+            .or_default()
+            .push(page);
+    }
+
+    let mut deleted_pages = BTreeSet::new();
+    for (base_url, pages) in pages_by_base_url {
+        for batch in pages.chunks(batch_size) {
+            let batch_ids = batch
+                .iter()
+                .map(|page| page.page_id.clone())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect::<Vec<_>>();
+            match client.existing_page_ids(&base_url, &batch_ids).await {
+                Ok(existing_ids) => {
+                    deleted_pages.extend(
+                        batch
+                            .iter()
+                            .filter(|page| !existing_ids.contains(&page.page_id))
+                            .cloned(),
+                    );
+                }
+                Err(error) => {
+                    eprintln!(
+                        "failed to check stale pages for '{base_url}'; keeping {} lockfile entrie(s): {error:#}",
+                        batch.len()
+                    );
+                }
+            }
+        }
+    }
+    deleted_pages
+}
+
+fn cleanup_batch_size(config: &AppConfig) -> usize {
+    let configured = usize::try_from(config.export.existence_check_batch_size)
+        .unwrap_or(usize::MAX)
+        .max(1);
+    if config.connection_config.use_v2_api {
+        configured
+    } else {
+        configured.min(CQL_EXISTENCE_CHECK_BATCH_SIZE)
+    }
 }
 
 async fn resolve_pages(client: &ConfluenceClient, scope: ExportScope) -> Result<Vec<Page>> {
@@ -90,14 +170,147 @@ fn export_page(config: &AppConfig, page: &Page) -> Result<()> {
         &config.export.page_path,
         filename_length_limit(config.export.filename_length),
     );
-    export_page_with_path_renderer(config, page, &path_renderer)
+    export_page_without_attachments(config, page, &path_renderer)
 }
 
-fn export_page_with_path_renderer(
+async fn export_page_with_path_renderer(
+    client: &ConfluenceClient,
+    config: &AppConfig,
+    page: &Page,
+    path_renderer: &ExportPathRenderer<'_>,
+    lockfile: &mut LockfileManager,
+) -> Result<bool> {
+    let rendered = render_page_export(config, page, path_renderer)?;
+    let lock_record = page_lock_record(page, &rendered.relative_path);
+    if config.export.skip_unchanged && !lockfile.should_export(&lock_record) {
+        lockfile.mark_seen_pages([lock_record.key()]);
+        return Ok(false);
+    }
+
+    write_rendered_page(client, config, page, &rendered).await?;
+    lockfile.stage_page(&lock_record, attachment_lock_entries(&rendered.attachments));
+    Ok(true)
+}
+
+async fn write_rendered_page(
+    client: &ConfluenceClient,
+    config: &AppConfig,
+    page: &Page,
+    rendered: &RenderedPageExport<'_>,
+) -> Result<()> {
+    for attachment in &rendered.attachments {
+        let path = config.export.output_path.join(&attachment.relative_path);
+        write_attachment_file(client, page, attachment, &path).await?;
+    }
+    save_file(
+        config.export.output_path.join(&rendered.relative_path),
+        &rendered.markdown,
+    )?;
+    Ok(())
+}
+
+async fn write_attachment_file(
+    client: &ConfluenceClient,
+    page: &Page,
+    attachment: &RenderedAttachment<'_>,
+    path: &Path,
+) -> Result<()> {
+    let tmp_path = temporary_output_path(path);
+    let mut file = create_output_file(&tmp_path).await?;
+    if let Err(error) = client
+        .download_attachment_to_writer(page, attachment.attachment, &mut file)
+        .await
+    {
+        drop(file);
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        return Err(error).with_context(|| {
+            format!(
+                "failed to fetch attachment '{}' for page '{}'",
+                attachment.attachment.title, page.title
+            )
+        });
+    }
+    drop(file);
+    tokio::fs::rename(&tmp_path, path)
+        .await
+        .with_context(|| format!("failed to write {}", path.display()))
+}
+
+async fn create_output_file(path: &Path) -> Result<tokio::fs::File> {
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .with_context(|| format!("failed to create {}", parent.display()))?;
+    }
+    tokio::fs::File::create(path)
+        .await
+        .with_context(|| format!("failed to write {}", path.display()))
+}
+
+fn page_lock_record(page: &Page, relative_path: &Path) -> PageLockRecord {
+    PageLockRecord::new(
+        page.id.as_str(),
+        page.title.as_str(),
+        page.version,
+        relative_path,
+        page.base_url.as_str(),
+        page.space_key.as_str(),
+    )
+}
+
+fn attachment_lock_entries(
+    attachments: &[RenderedAttachment<'_>],
+) -> BTreeMap<String, AttachmentEntry> {
+    attachments
+        .iter()
+        .map(|attachment| {
+            (
+                attachment.attachment.id.clone(),
+                AttachmentEntry::new(
+                    attachment.attachment.version.unwrap_or_default(),
+                    attachment.export_path.clone(),
+                ),
+            )
+        })
+        .collect()
+}
+
+fn temporary_output_path(path: &Path) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_nanos());
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("attachment");
+    path.with_file_name(format!(".{file_name}.{}-{nanos}.tmp", std::process::id()))
+}
+
+#[cfg(test)]
+fn export_page_without_attachments(
     config: &AppConfig,
     page: &Page,
     path_renderer: &ExportPathRenderer<'_>,
 ) -> Result<()> {
+    let rendered = render_page_export(config, page, path_renderer)?;
+    if !rendered.attachments.is_empty() {
+        anyhow::bail!("test export helper cannot write attachments without a Confluence client");
+    }
+    save_file(
+        config.export.output_path.join(rendered.relative_path),
+        &rendered.markdown,
+    )?;
+    Ok(())
+}
+
+fn render_page_export<'a>(
+    config: &AppConfig,
+    page: &'a Page,
+    path_renderer: &ExportPathRenderer<'_>,
+) -> Result<RenderedPageExport<'a>> {
     let page_properties_format =
         PagePropertiesFormat::from_config_value(&config.export.page_properties_format)
             .with_context(|| {
@@ -123,7 +336,39 @@ fn export_page_with_path_renderer(
                     config.export.page_properties_report_format
                 )
             })?;
+    let attachments_export_mode = AttachmentsExportMode::from_config_value(
+        &config.export.attachments_export,
+    )
+    .with_context(|| {
+        format!(
+            "unsupported export.attachments_export '{}'",
+            config.export.attachments_export
+        )
+    })?;
     let relative_path = path_renderer.render(page);
+    let attachments = attachment_exports(config, page, attachments_export_mode)?;
+    let link_targets = attachment_link_targets(config, page)?;
+    let attachment_href_style = if link_targets.is_empty() {
+        AttachmentHrefStyle::Relative
+    } else {
+        AttachmentHrefStyle::from_config_value(&config.export.attachment_href).with_context(
+            || {
+                format!(
+                    "unsupported export.attachment_href '{}'",
+                    config.export.attachment_href
+                )
+            },
+        )?
+    };
+    let targets = link_targets
+        .iter()
+        .map(|attachment| AttachmentLinkTarget {
+            attachment_id: &attachment.attachment.id,
+            file_id: &attachment.attachment.file_id,
+            title: &attachment.attachment.title,
+            export_path: &attachment.export_path,
+        })
+        .collect::<Vec<_>>();
     let markdown = page_to_markdown_with_options(
         page,
         PageMarkdownOptions {
@@ -141,11 +386,104 @@ fn export_page_with_path_renderer(
                 ..MarkdownConversionOptions::default()
             },
             page_links: PageLinkOptions::disabled(),
+            attachment_links: AttachmentLinkOptions {
+                href_style: attachment_href_style,
+                page_id: &page.id,
+                source_path: relative_path.to_str(),
+                targets: &targets,
+            },
         },
     );
-    let path = config.export.output_path.join(relative_path);
-    save_file(&path, &markdown)?;
-    Ok(())
+    Ok(RenderedPageExport {
+        relative_path,
+        markdown,
+        attachments,
+    })
+}
+
+struct RenderedPageExport<'a> {
+    relative_path: PathBuf,
+    markdown: String,
+    attachments: Vec<RenderedAttachment<'a>>,
+}
+
+struct RenderedAttachment<'a> {
+    attachment: &'a PageAttachment,
+    relative_path: PathBuf,
+    export_path: String,
+}
+
+fn attachment_exports<'a>(
+    config: &AppConfig,
+    page: &'a Page,
+    mode: AttachmentsExportMode,
+) -> Result<Vec<RenderedAttachment<'a>>> {
+    let attachment_refs = page
+        .attachments
+        .iter()
+        .map(|attachment| {
+            AttachmentReference::new(&attachment.id, &attachment.file_id, &attachment.title)
+        })
+        .collect::<Vec<_>>();
+    let selected = attachments_for_export(
+        mode,
+        &page.id,
+        &page.html,
+        &page.body_export,
+        &attachment_refs,
+    );
+    selected
+        .into_iter()
+        .filter_map(|reference| {
+            page.attachments
+                .iter()
+                .find(|attachment| {
+                    attachment.id == reference.attachment_id
+                        && attachment.file_id == reference.file_id
+                        && attachment.title == reference.title
+                })
+                .map(|attachment| rendered_attachment(config, page, attachment))
+        })
+        .collect()
+}
+
+fn attachment_link_targets<'a>(
+    config: &AppConfig,
+    page: &'a Page,
+) -> Result<Vec<RenderedAttachment<'a>>> {
+    page.attachments
+        .iter()
+        .map(|attachment| rendered_attachment(config, page, attachment))
+        .collect()
+}
+
+fn rendered_attachment<'a>(
+    config: &AppConfig,
+    page: &Page,
+    attachment: &'a PageAttachment,
+) -> Result<RenderedAttachment<'a>> {
+    let ancestor_titles = page.ancestors.join("/");
+    let parts = AttachmentPathParts {
+        attachment_id: &attachment.id,
+        file_id: &attachment.file_id,
+        title: &attachment.title,
+        media_type: &attachment.media_type,
+        comment: &attachment.comment,
+        space_key: &page.space_key,
+        space_name: &page.space_name,
+        homepage_id: "",
+        homepage_title: "",
+        ancestor_ids: "",
+        ancestor_titles: &ancestor_titles,
+    };
+    let relative_path = render_attachment_relative_path(&config.export.attachment_path, &parts)
+        .with_context(|| "invalid export.attachment_path")?;
+    let export_path = relative_path.to_string_lossy().into_owned();
+    Ok(RenderedAttachment {
+        attachment,
+        relative_path,
+        export_path,
+    })
 }
 
 struct ExportPathRenderer<'a> {
@@ -259,6 +597,7 @@ mod tests {
             id: "123".to_string(),
             title: "A/B: Page".to_string(),
             space_key: "DOC".to_string(),
+            space_name: String::new(),
             page_type: "page".to_string(),
             html: String::new(),
             body_storage: String::new(),
@@ -270,6 +609,7 @@ mod tests {
             version: None,
             metadata: PageMetadata::default(),
             ancestors: vec!["Root".to_string()],
+            attachments: Vec::new(),
         };
 
         let path = render_page_path(
@@ -295,6 +635,7 @@ mod tests {
             id: "42".to_string(),
             title: "Very Long Page Title".to_string(),
             space_key: "DOCS".to_string(),
+            space_name: String::new(),
             page_type: "page".to_string(),
             html: "body".to_string(),
             body_storage: String::new(),
@@ -306,6 +647,7 @@ mod tests {
             version: None,
             metadata: PageMetadata::default(),
             ancestors: Vec::new(),
+            attachments: Vec::new(),
         };
 
         export_page(&config, &page).expect("export page");
@@ -329,6 +671,7 @@ mod tests {
             id: "42".to_string(),
             title: "Test Page".to_string(),
             space_key: "Test Space".to_string(),
+            space_name: String::new(),
             page_type: "page".to_string(),
             html: r#"
                 <table class="aui metadata-summary-macro null"
@@ -349,6 +692,7 @@ mod tests {
             version: None,
             metadata: PageMetadata::default(),
             ancestors: Vec::new(),
+            attachments: Vec::new(),
         };
 
         export_page(&config, &page).expect("export page");
@@ -377,6 +721,7 @@ mod tests {
             id: "42".to_string(),
             title: "Test Page".to_string(),
             space_key: "DOCS".to_string(),
+            space_name: String::new(),
             page_type: "page".to_string(),
             html: r#"<img data-media-id="abc-guid-111" src="/download/testbild.jpeg" alt="">"#
                 .to_string(),
@@ -390,6 +735,7 @@ mod tests {
             version: None,
             metadata: PageMetadata::default(),
             ancestors: Vec::new(),
+            attachments: Vec::new(),
         };
 
         export_page(&config, &page).expect("export page");
