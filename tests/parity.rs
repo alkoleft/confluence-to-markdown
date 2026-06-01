@@ -45,6 +45,8 @@ mod export_state_template_placeholders;
 mod export_state_utilities;
 #[path = "parity/utilities.rs"]
 mod utilities;
+#[path = "parity/utilities_logging.rs"]
+mod utilities_logging;
 
 #[test]
 fn filesystem_helper_writes_deterministic_files() {

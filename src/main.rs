@@ -4,6 +4,7 @@ use confluence_to_markdown::cli::{Cli, Command, ConfigCommand};
 use confluence_to_markdown::config::{AppConfig, CliOverrides, ConfigStore};
 use confluence_to_markdown::confluence::ConfluenceClient;
 use confluence_to_markdown::export::{ExportScope, export};
+use confluence_to_markdown::logging::{Measurement, setup_logging};
 
 #[tokio::main]
 async fn main() {
@@ -51,15 +52,37 @@ async fn run_export(
     scope: ExportScope,
 ) -> Result<()> {
     let config = effective_config(store.config(), overrides)?;
+    let log_path = config
+        .export
+        .save_log_to_file
+        .then(|| log_file_path(store.path()));
+    let mut logger = setup_logging(&config.export.log_level, log_path.as_deref())?;
+    let measurement = Measurement::start(&mut logger, "Export")?;
     let client = ConfluenceClient::new(config.clone())?;
-    let stats = export(&client, &config, scope).await?;
-    eprintln!(
-        "Export complete: {} exported, {} failed. Output: {}",
-        stats.exported,
-        stats.failed,
-        config.export.output_path.display()
-    );
+    let export_result = export(&client, &config, scope).await;
+    match export_result {
+        Ok(stats) => {
+            measurement.finish_success(&mut logger)?;
+            eprintln!(
+                "Export complete: {} exported, {} failed. Output: {}",
+                stats.exported,
+                stats.failed,
+                config.export.output_path.display()
+            );
+        }
+        Err(error) => {
+            let _ = measurement.finish_failure(&mut logger);
+            return Err(error);
+        }
+    }
     Ok(())
+}
+
+fn log_file_path(config_path: &std::path::Path) -> std::path::PathBuf {
+    config_path
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."))
+        .join("cme.log")
 }
 
 fn handle_config_command(
