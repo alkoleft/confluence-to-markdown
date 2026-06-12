@@ -1,93 +1,159 @@
 # confluence-to-markdown
 
-Rust implementation of the core ideas from
-[`Spenhouet/confluence-markdown-exporter`](https://github.com/Spenhouet/confluence-markdown-exporter):
-export Confluence pages, page trees, and spaces to Markdown.
+`confluence-to-markdown` экспортирует материалы Atlassian Confluence в Markdown:
+для локального архива документации, статических сайтов, баз знаний, заметок и
+автоматизированных резервных копий.
 
-This repository currently contains an MVP CLI and library:
+Проект предоставляет неинтерактивную CLI-утилиту и Rust-библиотеку. Он умеет
+выгружать отдельные страницы, деревья страниц и целые пространства, сохранять
+полезные метаданные Confluence, скачивать вложения и преобразовывать типовые
+элементы внутреннего HTML-формата Confluence в Markdown.
 
-- `ctm pages <page-url>`
-- `ctm page <page-url>`
-- `ctm pages-with-descendants <page-url>`
-- `ctm page-with-descendants <page-url>`
-- `ctm spaces <space-url>`
-- `ctm space <space-url>`
-- `ctm config list|get|set|path|reset`
+## Возможности
 
-## Authentication
+- Экспорт одной или нескольких страниц Confluence по URL.
+- Экспорт страницы вместе со всеми дочерними страницами.
+- Экспорт всех страниц пространства Confluence.
+- Поддержка Confluence Cloud и распространенных URL Server/Data Center.
+- Аутентификация через имя пользователя и API token, bearer PAT или вход через
+  сессию.
+- Преобразование Confluence storage HTML в Markdown: таблицы, панели, статусы,
+  ссылки, изображения, PlantUML, draw.io, include-макросы, свойства страниц,
+  YAML front matter и sidecar-файлы комментариев.
+- Скачивание связанных вложений и переписывание ссылок на экспортированные
+  файлы.
+- Инкрементальный экспорт через `.confluence-markdown-exporter.lock`: неизменные
+  страницы можно пропускать при повторных запусках.
+- Настройка путей вывода, путей вложений, метаданных, стиля ссылок,
+  комментариев, логирования и сетевого поведения через CLI-флаги, переменные
+  окружения или JSON-конфиг.
 
-Use a Confluence username plus API token, or a PAT:
+## Установка
+
+Из корня репозитория:
+
+```sh
+cargo install --path .
+```
+
+Установленный бинарный файл называется `confluence-to-markdown`.
+
+## Быстрый старт
+
+Экспорт одной страницы:
+
+```sh
+confluence-to-markdown \
+  --output ./export \
+  pages https://company.atlassian.net/wiki/spaces/DOC/pages/123456/Page+Title
+```
+
+Экспорт дерева страниц:
+
+```sh
+confluence-to-markdown pages-with-descendants \
+  https://company.atlassian.net/wiki/spaces/DOC/pages/123456/Page+Title
+```
+
+Экспорт пространства:
+
+```sh
+confluence-to-markdown spaces \
+  https://company.atlassian.net/wiki/spaces/DOC
+```
+
+Также доступны алиасы в единственном числе: `page`, `page-with-descendants` и
+`space`.
+
+## Аутентификация
+
+Для Confluence Cloud используйте username и API token:
 
 ```sh
 export CME_AUTH__CONFLUENCE__USERNAME="user@example.com"
 export CME_AUTH__CONFLUENCE__API_TOKEN="..."
+```
 
-# or
+Для доступа через PAT:
+
+```sh
 export CME_AUTH__CONFLUENCE__PAT="..."
 ```
 
-You can also store URL-specific credentials:
-
-```sh
-ctm config set \
-  auth.confluence.https://company.atlassian.net.username=user@example.com \
-  auth.confluence.https://company.atlassian.net.api_token=...
-```
-
-For Confluence Server/Data Center instances that require browser-style session
-login, provide username/password credentials and enable session login:
+Для Server/Data Center, где нужен вход через браузерную сессию:
 
 ```sh
 export CME_AUTH__CONFLUENCE__USERNAME="user@example.com"
 export CME_AUTH__CONFLUENCE__PASSWORD="..."
 export CME_AUTH__CONFLUENCE__SESSION_LOGIN=true
-
-# or
-ctm config set \
-  auth.confluence.https://confluence.company.com.username=user@example.com \
-  auth.confluence.https://confluence.company.com.password=... \
-  auth.confluence.https://confluence.company.com.session_login=true
 ```
 
-Session cookies are kept in the in-memory HTTP client cookie store for the
-current process and are not written to the config file.
+Сессионные cookie живут только в текущем процессе и не записываются в конфиг.
 
-## Output
+URL-специфичные учетные данные можно сохранить в конфиге:
 
-By default files are written to the current directory using:
+```sh
+confluence-to-markdown config set \
+  auth.confluence.https://confluence.company.com.username=user@example.com \
+  auth.confluence.https://confluence.company.com.api_token=...
+```
+
+## Вывод файлов
+
+По умолчанию страницы записываются в текущий каталог по шаблону:
 
 ```text
 {space_key}/{page_title}.md
 ```
 
-Override it with:
+Часто используемые настройки вывода:
 
 ```sh
-ctm --output ./export pages https://company.atlassian.net/wiki/spaces/DOC/pages/123/Title
-ctm config set export.output_path=./export
-ctm config set 'export.page_path={space_key}/{ancestor_titles}/{page_title}.md'
+confluence-to-markdown config set export.output_path=./export
+confluence-to-markdown config set 'export.page_path={space_key}/{ancestor_titles}/{page_title}.md'
+confluence-to-markdown config set 'export.attachment_path={space_name}/attachments/{attachment_file_id}{attachment_extension}'
 ```
 
-Attachment downloads are enabled for referenced attachments by default. The
-exporter rewrites matching Confluence attachment links to exported file paths
-and records page and attachment state in `.confluence-markdown-exporter.lock`
-so unchanged pages can be skipped on later runs.
+Экспортер автоматически создает родительские каталоги, очищает небезопасные
+сегменты путей, записывает Markdown-файлы и сохраняет состояние страниц и
+вложений в lockfile.
 
-## Scope
+## Конфигурация
 
-Implemented now:
+Конфигурация читается из платформенного config-файла, затем переопределяется
+переменными окружения и CLI-флагами. CLI-флаги имеют наивысший приоритет.
 
-- Confluence REST API v1 page, descendant, and space traversal
-- Cloud and Server/Data Center URL parsing for common page and space URLs
-- Basic Auth, Bearer PAT, and in-memory session-cookie authentication
-- HTML storage body to Markdown conversion with Confluence macro parity covered
-  by the upstream Python exporter test suite
-- Attachment download, link rewriting, and draw.io source/preview fallback
-- Incremental lockfile state and skip-unchanged behavior
-- Comments sidecar output, page properties rendering, and YAML front matter with
-  Confluence page metadata
+Полезные команды:
 
-Not yet implemented:
+```sh
+confluence-to-markdown config path
+confluence-to-markdown config list
+confluence-to-markdown config list --format json
+confluence-to-markdown config get export.output_path
+confluence-to-markdown config reset export --yes
+```
 
-- Jira enrichment
-- Interactive config editor
+Полезные переменные окружения:
+
+```sh
+CME_CONFIG_PATH=/path/to/app_data.json
+CME_EXPORT__OUTPUT_PATH=./export
+CME_EXPORT__ATTACHMENTS_EXPORT=referenced
+CME_EXPORT__COMMENTS_EXPORT=all
+CME_EXPORT__SKIP_UNCHANGED=true
+CME_CONNECTION_CONFIG__VERIFY_SSL=true
+```
+
+## Разработка
+
+Перед отправкой Rust-изменений запустите основные проверки:
+
+```sh
+cargo fmt --check
+cargo test
+cargo clippy --all-targets --all-features
+```
+
+Набор `tests/parity` фиксирует поведение, перенесенное из тестов исходного
+Python-экспортера. OpenSpec-артефакты в `openspec/changes/` описывают
+реализованный объем проекта и работу по совместимости.
