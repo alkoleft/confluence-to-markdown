@@ -7,16 +7,21 @@ lockfile says the page version, output path, and Markdown file still match.
 
 That page-level decision is too coarse for repeated exports. Attachments have
 their own Confluence identity, version, and output path, and the lockfile already
-stores attachment entries under each page. Comment sidecars and draw.io-derived
-Markdown depend on inputs that can change without a page version change. The new
-behavior should keep the existing predictable CLI surface while making reruns
-refresh stale related files.
+stores attachment entries under each page. Comment sidecars depend on inputs that
+can change without a page version change. Draw.io source and preview files should
+be refreshed as selected attachments, not parsed into Mermaid or other
+diagram-derived Markdown during rerun freshness decisions. The new behavior
+should keep the existing predictable CLI surface while making reruns refresh
+stale related files.
 
 ## Goals / Non-Goals
 
 **Goals:**
-- Detect and refresh changed pages, selected attachments, draw.io-derived
-  Markdown, and comment sidecars on repeated exports.
+- Detect and refresh changed pages, selected attachments including draw.io
+  source/previews, and comment sidecars on repeated exports.
+- Remove draw.io-to-Mermaid or other diagram-derived Markdown transformation
+  from rerun refresh behavior so draw.io attachment identity, version, path, or
+  local file changes do not by themselves force Markdown rewrites.
 - Keep unchanged outputs skipped when lockfile state and local files still match.
 - Record comparison state only after the corresponding filesystem writes
   succeed.
@@ -32,8 +37,9 @@ refresh stale related files.
 - Replace the Confluence page discovery flow or attachment selection rules.
 - Implement remote checksum or ETag support unless existing Confluence metadata
   is insufficient for a required behavior test.
-- Rework Markdown conversion, draw.io parsing, or comment rendering beyond the
-  rerun refresh decision points.
+- Rework Markdown conversion or comment rendering beyond the rerun refresh
+  decision points and the agreed removal of draw.io-derived Markdown
+  transformation.
 - Add a broad filesystem cleanup pass for unrecorded attachment, draw.io, or
   sidecar files.
 
@@ -55,19 +61,27 @@ refresh stale related files.
 
 2. Keep attachment refresh independent from page Markdown refresh.
 
-   A selected attachment should download when it has no prior lockfile entry, its
-   recorded version differs from the current Confluence attachment version, its
-   rendered output path differs, its local file is missing, or the current
+   A selected attachment should download when it has no prior lockfile entry,
+   its recorded identity differs from the current Confluence attachment identity,
+   its recorded version differs from the current Confluence attachment version,
+   its rendered output path differs, its local file is missing, or the current
    attachment version is unknown. Attachment state should preserve whether a
    version was known rather than collapsing unknown into a normal numeric
    version. Ordinary changed attachments do not require Markdown rewrites when
-   links and paths are unchanged. Draw.io source or preview changes do require
-   Markdown regeneration because the page body can embed parsed diagram content
-   or preview links.
+   links and paths are unchanged. Draw.io source or preview changes follow the
+   same rule: changed identity, version, rendered path, or missing local files
+   refresh the exported files, but do not force Markdown regeneration when the
+   rendered links and page state are unchanged.
 
    Alternative considered: force a full page rewrite whenever any attachment
    changes. That is simpler, but it rewrites unrelated Markdown and obscures
    whether the changed unit was the page body or a file attachment.
+
+   Alternative considered: preserve draw.io source parsing and regenerate
+   Mermaid or other diagram-derived Markdown whenever draw.io files change. That
+   keeps richer inline diagrams, but it couples attachment freshness to Markdown
+   conversion and makes reruns rewrite page output for file-only changes. The
+   agreed scope treats draw.io exports as files/links instead.
 
 3. Record companion artifact fingerprints in optional lockfile metadata.
 
@@ -121,5 +135,6 @@ refresh stale related files.
 - Companion-path cleanup could delete the wrong file -> Remove only lockfile
   recorded paths that resolve safely under the configured output root, and only
   when stale cleanup is enabled.
-- Draw.io coupling -> Keep draw.io-specific refresh logic in export orchestration
-  near existing draw.io attachment selection and replacement code.
+- Draw.io coupling -> Keep draw.io-specific attachment selection and link/path
+  refresh logic in export orchestration, and remove diagram-derived Markdown
+  replacement from the rerun refresh path.

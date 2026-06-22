@@ -5,12 +5,14 @@
 - [ ] 1.3 Add rerun tests where moved and missing page Markdown outputs are refreshed and lockfile state is updated.
 - [ ] 1.4 Add rerun tests where changed, missing, unchanged, unknown-version, moved-path, and disabled-export selected attachments are handled independently from the page Markdown decision.
 - [ ] 1.5 Add rerun tests for stale attachment path cleanup success, cleanup disabled, and cleanup failure preserving prior lockfile state.
-- [ ] 1.6 Add a rerun test where a changed draw.io source or preview attachment is downloaded and page Markdown is regenerated.
+- [ ] 1.6 Add a rerun test where a changed draw.io source or preview attachment is downloaded without regenerating page Markdown when rendered links and page state are unchanged.
 - [ ] 1.7 Add rerun tests where changed, missing, unchanged, moved-path, mode-changed, disabled, and now-empty comment sidecars are handled through observable files and lockfile state.
 - [ ] 1.8 Add rerun tests for stale sidecar cleanup success, cleanup disabled, and cleanup failure preserving prior lockfile state.
 - [ ] 1.9 Add a rerun test showing `export.skip_unchanged=false` preserves full export behavior instead of applying incremental skip decisions.
 - [ ] 1.10 Add failure-path tests proving failed Markdown writes, attachment downloads, companion-artifact writes, and stale-output cleanup do not record fresh lockfile state.
-- [ ] 1.11 Add safe-path rejection tests for recorded or rendered page, attachment, and companion-artifact paths that would escape the output root.
+- [ ] 1.11 Add safe-path rejection tests for recorded or rendered page, attachment, and companion-artifact paths that would escape the output root, including stale cleanup preserving prior state when a recorded stale path is unsafe.
+- [ ] 1.12 Add a rerun test where a referenced attachment path change rewrites page Markdown so rendered links point to the current attachment target.
+- [ ] 1.13 Add a draw.io rendering test proving draw.io macros export selected files/links without Mermaid or other diagram-derived Markdown in page output.
 
 ## 2. Export State Model
 
@@ -24,15 +26,17 @@
 
 - [ ] 3.1 Introduce an export-layer refresh plan that returns explicit actions for Markdown writes, attachment downloads, comment sidecar writes, and lockfile updates.
 - [ ] 3.2 Keep ordinary attachment refresh independent from Markdown rewrites when attachment links and paths are unchanged.
-- [ ] 3.3 Mark draw.io attachment refresh as a Markdown rewrite trigger when generated Markdown depends on the changed source or preview file.
+- [ ] 3.3 Treat draw.io source and preview refresh as attachment refresh, not as a Markdown rewrite trigger when rendered links and page state are unchanged.
 - [ ] 3.4 Compute deterministic comment sidecar fingerprints from rendered sidecar content without exposing raw Confluence response details in public APIs.
 - [ ] 3.5 Include comment export mode changes, empty rendered sidecars, disabled comment export, and cleanup-stale decisions in the refresh plan.
+- [ ] 3.6 Remove draw.io-to-Mermaid or other diagram-derived Markdown transformation logic so draw.io attachments are exported as files/links rather than Markdown conversion inputs.
+- [ ] 3.7 Include rendered link target changes from moved referenced attachments in the refresh plan's Markdown write decision.
 
 ## 4. Export Orchestration
 
 - [ ] 4.1 Refactor `export_page_with_path_renderer` to build and execute the refresh plan instead of returning early on page-level `should_export`.
 - [ ] 4.2 Download only attachments selected by the refresh plan and preserve existing atomic temporary-file behavior.
-- [ ] 4.3 Rewrite Markdown when page state changes, Markdown output is missing or moved, or draw.io input refresh requires regenerated content.
+- [ ] 4.3 Rewrite Markdown when page state changes, Markdown output is missing or moved, or rendered links change; do not rewrite solely for draw.io file content or version changes.
 - [ ] 4.4 Fetch, write, or safely clean comment sidecars only when the configured comment mode and recorded artifact state require comparison, refresh, or stale-output cleanup.
 - [ ] 4.5 Safely remove recorded stale attachment or moved-sidecar paths only after replacement writes succeed and `export.cleanup_stale` is enabled.
 - [ ] 4.6 Safely remove recorded stale sidecar paths for empty or disabled current sidecars when no replacement write exists and `export.cleanup_stale` is enabled.

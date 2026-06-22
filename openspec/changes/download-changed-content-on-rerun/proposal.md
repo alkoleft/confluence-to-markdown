@@ -9,12 +9,14 @@ related files have changed, while still avoiding unnecessary downloads.
 ## What Changes
 
 - Detect changed export inputs on rerun at the page and companion-content level.
-- Refresh Markdown when a page version, rendered path, or required conversion
-  input changes.
+- Refresh Markdown when a page version, rendered Markdown path, or rendered link
+  targets change.
 - Refresh exported attachments when their Confluence identity, version, output
   path, or missing local file state indicates a change.
-- Refresh generated companion artifacts, including comment sidecars and
-  draw.io-derived Markdown replacements, when their source content changes.
+- Refresh generated companion artifacts, including comment sidecars, when their
+  source content changes.
+- Refresh draw.io source and preview files as selected attachments without
+  treating their contents as Markdown or Mermaid conversion inputs.
 - Keep existing skip-unchanged behavior for pages and files whose recorded state
   still matches the current Confluence data and local output files.
 - Preserve the current CLI/config surface unless implementation discovers a
@@ -42,5 +44,5 @@ related files have changed, while still avoiding unnecessary downloads.
 - Filesystem writes: update stale or missing Markdown, attachment, and sidecar
   outputs predictably while keeping unsafe paths rejected.
 - Tests: add behavior-level regression coverage for reruns with unchanged
-  content, changed pages, changed attachments, changed draw.io artifacts, and
+  content, changed pages, changed attachments, changed draw.io attachments, and
   changed comment sidecars.

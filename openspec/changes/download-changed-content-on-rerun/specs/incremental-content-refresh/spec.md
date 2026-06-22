@@ -21,6 +21,10 @@ existence.
 - **WHEN** `export.skip_unchanged` is enabled and the rendered Markdown path differs from the lockfile entry, or the recorded Markdown file is missing
 - **THEN** the system writes the Markdown file at the current rendered path and records the new page state after the write succeeds.
 
+#### Scenario: Changed rendered link target refreshes Markdown
+- **WHEN** `export.skip_unchanged` is enabled, the current page version and rendered Markdown path match the lockfile, and the rendered link target for a referenced selected attachment differs because that attachment's rendered path differs from recorded attachment state
+- **THEN** the system rewrites the page Markdown so it points to the current rendered attachment target and records the new page state after the write succeeds.
+
 ### Requirement: Rerun attachment refresh decisions
 The system SHALL refresh selected attachments independently from page Markdown
 refresh decisions.
@@ -51,13 +55,25 @@ refresh decisions.
 - **WHEN** `export.attachments_export` disables attachment export
 - **THEN** the system does not download attachments or require attachment lockfile entries to consider the page export complete.
 
+#### Scenario: Changed draw.io source or preview refreshes files without Markdown rewrite
+- **WHEN** a page contains a draw.io macro, the selected draw.io source or preview attachment has changed or is missing locally, the rendered draw.io attachment paths match recorded attachment paths, and the page Markdown file otherwise matches lockfile state
+- **THEN** the system downloads the changed draw.io attachment files.
+- **AND** the system does not rewrite page Markdown solely because the draw.io attachment identity, version, or local file state changed.
+
+### Requirement: Draw.io file and link rendering
+The system SHALL export draw.io source and preview attachments as files and
+rendered links without generating Mermaid or other diagram-derived Markdown from
+draw.io source content.
+
+#### Scenario: Draw.io macro renders file links
+- **WHEN** a page contains a draw.io macro and the configured attachment export mode selects its draw.io source or preview attachments
+- **THEN** the system exports the selected draw.io files according to attachment export rules.
+- **AND** the page Markdown contains rendered links or previews that target the exported draw.io files.
+- **AND** the page Markdown does not contain Mermaid or other diagram-derived Markdown generated from draw.io source content.
+
 ### Requirement: Rerun companion artifact refresh decisions
 The system SHALL refresh generated companion artifacts when their source content
 or required local files change, even if the Confluence page version is unchanged.
-
-#### Scenario: Changed draw.io source regenerates Markdown
-- **WHEN** a page contains a draw.io macro, the selected draw.io source or preview attachment has changed or is missing locally, and the page Markdown file otherwise matches lockfile state
-- **THEN** the system downloads the changed draw.io attachment files and rewrites the page Markdown so embedded draw.io replacements reflect the current attachment content.
 
 #### Scenario: Changed comment sidecar is written
 - **WHEN** comment export is enabled, the current rendered comments produce sidecar content, the rendered sidecar path matches the recorded sidecar path, and the rendered comment sidecar content or configured comment export mode differs from recorded companion-artifact state
@@ -101,3 +117,8 @@ paths.
 #### Scenario: Unsafe recorded paths are rejected
 - **WHEN** lockfile state or rendered output paths would escape the configured output directory
 - **THEN** the system rejects those paths instead of reading, writing, deleting, or trusting files outside the output root.
+
+#### Scenario: Unsafe recorded stale cleanup path preserves prior state
+- **WHEN** a previously recorded stale attachment or companion-artifact path would escape the configured output directory during cleanup
+- **THEN** the system rejects the cleanup before deleting any file outside the output root.
+- **AND** the system does not record the replacement or absent stale output as current until the unsafe recorded path is resolved.
