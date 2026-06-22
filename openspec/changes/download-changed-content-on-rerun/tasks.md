@@ -1,0 +1,47 @@
+## 1. Regression Coverage
+
+- [ ] 1.1 Add export orchestration tests for rerunning an unchanged page while still evaluating related outputs.
+- [ ] 1.2 Add a rerun test where a changed page version rewrites Markdown and updates lockfile state.
+- [ ] 1.3 Add rerun tests where moved and missing page Markdown outputs are refreshed and lockfile state is updated.
+- [ ] 1.4 Add rerun tests where changed, missing, unchanged, unknown-version, moved-path, and disabled-export selected attachments are handled independently from the page Markdown decision.
+- [ ] 1.5 Add rerun tests for stale attachment path cleanup success, cleanup disabled, and cleanup failure preserving prior lockfile state.
+- [ ] 1.6 Add a rerun test where a changed draw.io source or preview attachment is downloaded and page Markdown is regenerated.
+- [ ] 1.7 Add rerun tests where changed, missing, unchanged, moved-path, mode-changed, disabled, and now-empty comment sidecars are handled through observable files and lockfile state.
+- [ ] 1.8 Add rerun tests for stale sidecar cleanup success, cleanup disabled, and cleanup failure preserving prior lockfile state.
+- [ ] 1.9 Add a rerun test showing `export.skip_unchanged=false` preserves full export behavior instead of applying incremental skip decisions.
+- [ ] 1.10 Add failure-path tests proving failed Markdown writes, attachment downloads, companion-artifact writes, and stale-output cleanup do not record fresh lockfile state.
+- [ ] 1.11 Add safe-path rejection tests for recorded or rendered page, attachment, and companion-artifact paths that would escape the output root.
+
+## 2. Export State Model
+
+- [ ] 2.1 Extend attachment lockfile entries with defaulted metadata needed to distinguish known versions from unknown versions and compare stable attachment identity.
+- [ ] 2.2 Extend page lockfile entries with defaulted companion-artifact metadata for path, mode or kind, and deterministic content fingerprint.
+- [ ] 2.3 Add lockfile compatibility tests proving existing v2 page and attachment state loads when attachment metadata or companion-artifact metadata is absent.
+- [ ] 2.4 Add safe-path, stale-cleanup, and local-file-existence helpers for comparing recorded page, attachment, and companion-artifact outputs under the configured output root.
+- [ ] 2.5 Add attachment comparison helpers that treat missing entries, changed versions, changed paths, changed identities, unknown versions, and missing files as refresh signals.
+
+## 3. Refresh Planning
+
+- [ ] 3.1 Introduce an export-layer refresh plan that returns explicit actions for Markdown writes, attachment downloads, comment sidecar writes, and lockfile updates.
+- [ ] 3.2 Keep ordinary attachment refresh independent from Markdown rewrites when attachment links and paths are unchanged.
+- [ ] 3.3 Mark draw.io attachment refresh as a Markdown rewrite trigger when generated Markdown depends on the changed source or preview file.
+- [ ] 3.4 Compute deterministic comment sidecar fingerprints from rendered sidecar content without exposing raw Confluence response details in public APIs.
+- [ ] 3.5 Include comment export mode changes, empty rendered sidecars, disabled comment export, and cleanup-stale decisions in the refresh plan.
+
+## 4. Export Orchestration
+
+- [ ] 4.1 Refactor `export_page_with_path_renderer` to build and execute the refresh plan instead of returning early on page-level `should_export`.
+- [ ] 4.2 Download only attachments selected by the refresh plan and preserve existing atomic temporary-file behavior.
+- [ ] 4.3 Rewrite Markdown when page state changes, Markdown output is missing or moved, or draw.io input refresh requires regenerated content.
+- [ ] 4.4 Fetch, write, or safely clean comment sidecars only when the configured comment mode and recorded artifact state require comparison, refresh, or stale-output cleanup.
+- [ ] 4.5 Safely remove recorded stale attachment or moved-sidecar paths only after replacement writes succeed and `export.cleanup_stale` is enabled.
+- [ ] 4.6 Safely remove recorded stale sidecar paths for empty or disabled current sidecars when no replacement write exists and `export.cleanup_stale` is enabled.
+- [ ] 4.7 Stage lockfile state only for outputs successfully written, safely removed as stale, or confirmed unchanged with existing local files.
+
+## 5. Verification And Documentation
+
+- [ ] 5.1 Run `cargo fmt --check` and fix formatting if needed.
+- [ ] 5.2 Run `cargo test` and address any behavior regressions.
+- [ ] 5.3 Run `cargo clippy --all-targets --all-features` and address actionable diagnostics.
+- [ ] 5.4 Run `openspec validate download-changed-content-on-rerun --strict`.
+- [ ] 5.5 Run `openspec status --change download-changed-content-on-rerun` and update this task list or README if implementation changes durable behavior or user-facing documentation.
