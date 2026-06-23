@@ -177,11 +177,10 @@ fn load_and_parse_drawio_runs_full_pipeline() {
 
     let result = load_and_parse_drawio(workspace.path("test.drawio"));
 
-    let markdown = result.expect("drawio file should contain mermaid markdown");
-    assert!(markdown.contains("```mermaid"), "{markdown}");
-    assert!(markdown.contains("graph TB"), "{markdown}");
-    assert!(markdown.contains("A[Start]"), "{markdown}");
-    assert!(markdown.contains("B[End]"), "{markdown}");
+    let markdown = result.expect("drawio file should render a source link");
+    assert!(!markdown.contains("```mermaid"), "{markdown}");
+    assert!(!markdown.contains("A[Start]"), "{markdown}");
+    assert!(markdown.contains("[draw.io source]"), "{markdown}");
 }
 
 #[test]
@@ -251,7 +250,7 @@ fn load_and_parse_drawio_adds_preview_before_source_link_fallback() {
 }
 
 #[test]
-fn load_and_parse_drawio_omits_preview_when_mermaid_data_exists() {
+fn load_and_parse_drawio_keeps_preview_when_mermaid_data_exists() {
     let workspace = crate::filesystem::TempWorkspace::new("drawio-pipeline-mermaid-preview");
     let xml_content =
         r#"<mxfile><UserObject mermaidData='{"data": "graph TB\nA --> B"}' /></mxfile>"#;
@@ -259,9 +258,10 @@ fn load_and_parse_drawio_omits_preview_when_mermaid_data_exists() {
 
     let result =
         load_and_parse_drawio_with_preview(workspace.path("test.drawio"), Some("preview.png"));
-
-    assert_eq!(
-        result.as_deref(),
-        Some("```mermaid\ngraph TB\nA --> B\n```")
+    let expected = format!(
+        "![draw.io preview](preview.png)\n\n[draw.io source]({})",
+        workspace.path("test.drawio").to_string_lossy()
     );
+
+    assert_eq!(result.as_deref(), Some(expected.as_str()));
 }

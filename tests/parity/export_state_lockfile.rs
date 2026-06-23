@@ -3,8 +3,9 @@ use std::fs;
 use std::path::PathBuf;
 
 use confluence_to_markdown::export_state::lockfile::{
-    AttachmentEntry, ConfluenceLock, LockfileManager, OrgEntry, PageEntry, PageLockKey,
-    PageLockRecord, SpaceEntry, fetch_deleted_page_ids,
+    AttachmentEntry, CompanionArtifactEntry, ConfluenceLock, LockfileManager, OrgEntry, PageEntry,
+    PageLockKey, PageLockRecord, SpaceEntry, fetch_deleted_page_ids, output_file_exists,
+    remove_stale_output_file, resolve_safe_output_path,
 };
 use serde_json::Value;
 
@@ -1009,7 +1010,28 @@ fn page_entry_stores_attachments_and_defaults_to_empty() {
         entry.attachments["att1"].path,
         "space/attachments/uuid-a.png"
     );
+    assert!(entry.companion_artifacts.is_empty());
     assert!(PageEntry::new("Page", 1, "a.md").attachments.is_empty());
+    assert!(
+        PageEntry::new("Page", 1, "a.md")
+            .companion_artifacts
+            .is_empty()
+    );
+}
+
+#[test]
+fn attachment_entry_records_known_unknown_and_identity_metadata() {
+    let known = AttachmentEntry::current(Some(3), "space/attachments/file.png", "", "file.png");
+    assert_eq!(known.version_known, Some(true));
+    assert_eq!(known.version, 3);
+    assert_eq!(known.file_id.as_deref(), Some(""));
+    assert_eq!(known.title.as_deref(), Some("file.png"));
+
+    let unknown =
+        AttachmentEntry::current(None, "space/attachments/file.png", "file-guid", "file.png");
+    assert_eq!(unknown.version_known, Some(false));
+    assert_eq!(unknown.version, 0);
+    assert_eq!(unknown.file_id.as_deref(), Some("file-guid"));
 }
 
 #[test]
@@ -1017,13 +1039,22 @@ fn lockfile_roundtrips_attachments_and_loads_missing_attachments_as_empty() {
     let workspace = crate::filesystem::TempWorkspace::new("lockfile-attachments-roundtrip");
     let mut lock = lock_with_pages(BTreeMap::from([(
         "100".to_string(),
-        PageEntry::with_attachments(
+        PageEntry::with_outputs(
             "Page A",
             1,
             "a.md",
             BTreeMap::from([(
                 "att1".to_string(),
-                AttachmentEntry::new(2, "space/attachments/file.png"),
+                AttachmentEntry::current(
+                    Some(2),
+                    "space/attachments/file.png",
+                    "file-guid",
+                    "file.png",
+                ),
+            )]),
+            BTreeMap::from([(
+                "comments".to_string(),
+                CompanionArtifactEntry::new("comments:inline", "space/Page.comments.md", "abc123"),
             )]),
         ),
     )]));
@@ -1036,12 +1067,33 @@ fn lockfile_roundtrips_attachments_and_loads_missing_attachments_as_empty() {
         loaded.get_page("100").expect("page").attachments["att1"].path,
         "space/attachments/file.png"
     );
+    assert_eq!(
+        loaded.get_page("100").expect("page").attachments["att1"]
+            .file_id
+            .as_deref(),
+        Some("file-guid")
+    );
+    assert_eq!(
+        loaded.get_page("100").expect("page").companion_artifacts["comments"].fingerprint,
+        "abc123"
+    );
 
     workspace.write(
         "old-lock.json",
-        r#"{"lockfile_version":2,"last_export":"2025-01-01T00:00:00+00:00","orgs":{"https://test.atlassian.net":{"spaces":{"TEST":{"pages":{"100":{"title":"Page A","version":3,"export_path":"a.md"}}}}}}}"#,
+        r#"{"lockfile_version":2,"last_export":"2025-01-01T00:00:00+00:00","orgs":{"https://test.atlassian.net":{"spaces":{"TEST":{"pages":{"100":{"title":"Page A","version":3,"export_path":"a.md","attachments":{"att1":{"version":2,"path":"space/attachments/file.png"}}}}}}}}}"#,
     );
     let loaded = ConfluenceLock::load(&workspace.path("old-lock.json"));
+    let legacy_page = loaded.get_page("100").expect("legacy page");
+    assert_eq!(legacy_page.attachments["att1"].version, 2);
+    assert_eq!(legacy_page.attachments["att1"].version_known, None);
+    assert_eq!(legacy_page.attachments["att1"].file_id, None);
+    assert!(legacy_page.companion_artifacts.is_empty());
+
+    workspace.write(
+        "old-lock-without-attachments.json",
+        r#"{"lockfile_version":2,"last_export":"2025-01-01T00:00:00+00:00","orgs":{"https://test.atlassian.net":{"spaces":{"TEST":{"pages":{"100":{"title":"Page A","version":3,"export_path":"a.md"}}}}}}}"#,
+    );
+    let loaded = ConfluenceLock::load(&workspace.path("old-lock-without-attachments.json"));
     assert!(
         loaded
             .get_page("100")
@@ -1049,6 +1101,29 @@ fn lockfile_roundtrips_attachments_and_loads_missing_attachments_as_empty() {
             .attachments
             .is_empty()
     );
+    assert!(
+        loaded
+            .get_page("100")
+            .expect("page without companion artifacts")
+            .companion_artifacts
+            .is_empty()
+    );
+
+    workspace.write(
+        "partial-companion-metadata.json",
+        r#"{"lockfile_version":2,"last_export":"2025-01-01T00:00:00+00:00","orgs":{"https://test.atlassian.net":{"spaces":{"TEST":{"pages":{"100":{"title":"Page A","version":3,"export_path":"a.md","attachments":{"att1":{"version":2,"path":"space/attachments/file.png"}},"companion_artifacts":{"comments":{"path":"space/Page.comments.md"}}}}}}}}}"#,
+    );
+    let loaded = ConfluenceLock::load(&workspace.path("partial-companion-metadata.json"));
+    let page = loaded
+        .get_page("100")
+        .expect("page survives partial companion metadata");
+    assert_eq!(page.attachments["att1"].path, "space/attachments/file.png");
+    assert_eq!(
+        page.companion_artifacts["comments"].path,
+        "space/Page.comments.md"
+    );
+    assert_eq!(page.companion_artifacts["comments"].kind, "");
+    assert_eq!(page.companion_artifacts["comments"].fingerprint, "");
 }
 
 #[test]
@@ -1057,21 +1132,35 @@ fn record_page_stores_attachment_entries_and_getter_returns_entries_or_empty() {
     let mut manager = LockfileManager::init(workspace.path(""), LOCKFILE_NAME);
 
     manager
-        .record_page(
+        .record_page_with_artifacts(
             &page("100", 1, "a.md"),
             BTreeMap::from([(
                 "att42".to_string(),
-                AttachmentEntry::new(5, "space/attachments/abc.png"),
+                AttachmentEntry::current(Some(5), "space/attachments/abc.png", "abc", "abc.png"),
+            )]),
+            BTreeMap::from([(
+                "comments".to_string(),
+                CompanionArtifactEntry::new(
+                    "comments:all",
+                    "space/Page.comments.md",
+                    "fingerprint",
+                ),
             )]),
         )
-        .expect("record page with attachment");
+        .expect("record page with attachment and artifact");
 
     let entries = manager.get_page_attachment_entries("100");
     assert_eq!(entries["att42"].version, 5);
+    assert_eq!(entries["att42"].file_id.as_deref(), Some("abc"));
     assert_eq!(
         read_json(&workspace.path(LOCKFILE_NAME))["orgs"][TEST_BASE_URL]["spaces"][TEST_SPACE_KEY]
             ["pages"]["100"]["attachments"]["att42"]["path"],
         "space/attachments/abc.png"
+    );
+    assert_eq!(
+        read_json(&workspace.path(LOCKFILE_NAME))["orgs"][TEST_BASE_URL]["spaces"][TEST_SPACE_KEY]
+            ["pages"]["100"]["companion_artifacts"]["comments"]["kind"],
+        "comments:all"
     );
     assert!(manager.get_page_attachment_entries("999").is_empty());
     assert!(
@@ -1127,6 +1216,135 @@ fn scoped_attachment_lookup_disambiguates_duplicate_page_ids() {
 
     assert!(!entries.contains_key("att-a"));
     assert_eq!(entries["att-b"].path, "attachments/b.png");
+}
+
+#[test]
+fn legacy_record_and_stage_page_preserve_existing_companion_artifacts() {
+    let workspace = crate::filesystem::TempWorkspace::new("lockfile-preserve-artifacts");
+    let mut manager = LockfileManager::init(workspace.path(""), LOCKFILE_NAME);
+    let seed_page = page("100", 1, "space/Page.md");
+    let artifacts = BTreeMap::from([(
+        "comments".to_string(),
+        CompanionArtifactEntry::new("comments:all", "space/Page.comments.md", "fingerprint"),
+    )]);
+    manager
+        .record_page_with_artifacts(&seed_page, BTreeMap::new(), artifacts.clone())
+        .expect("seed companion artifact");
+
+    manager
+        .record_page(
+            &page("100", 2, "space/Page.md"),
+            BTreeMap::from([(
+                "att".to_string(),
+                AttachmentEntry::new(1, "space/attachments/file.png"),
+            )]),
+        )
+        .expect("legacy record page");
+    let saved = read_json(&workspace.path(LOCKFILE_NAME));
+    assert_eq!(
+        saved["orgs"][TEST_BASE_URL]["spaces"][TEST_SPACE_KEY]["pages"]["100"]["companion_artifacts"]
+            ["comments"]["fingerprint"],
+        "fingerprint"
+    );
+
+    let mut staged = LockfileManager::init(workspace.path(""), LOCKFILE_NAME);
+    staged.stage_page(&page("100", 3, "space/Page.md"), BTreeMap::new());
+    staged.save().expect("save staged page");
+    let saved = read_json(&workspace.path(LOCKFILE_NAME));
+    assert_eq!(
+        saved["orgs"][TEST_BASE_URL]["spaces"][TEST_SPACE_KEY]["pages"]["100"]["companion_artifacts"]
+            ["comments"]["fingerprint"],
+        "fingerprint"
+    );
+}
+
+#[test]
+fn safe_output_helpers_validate_paths_and_local_file_existence() {
+    let workspace = crate::filesystem::TempWorkspace::new("lockfile-safe-output-helpers");
+    workspace.write("space/file.md", "content");
+
+    assert_eq!(
+        resolve_safe_output_path(&workspace.path(""), "space/./file.md").expect("safe path"),
+        workspace.path("space/file.md")
+    );
+    assert_eq!(
+        resolve_safe_output_path(&workspace.path(""), r"space\file.md")
+            .expect("legacy windows separator path"),
+        workspace.path("space/file.md")
+    );
+    assert!(output_file_exists(&workspace.path(""), "space/file.md").expect("file exists"));
+    assert!(!output_file_exists(&workspace.path(""), "space/missing.md").expect("missing file"));
+    fs::create_dir_all(workspace.path("space/directory.md")).expect("create directory output");
+    assert!(
+        !output_file_exists(&workspace.path(""), "space/directory.md")
+            .expect("directory is not an exported file")
+    );
+
+    let error = resolve_safe_output_path(&workspace.path(""), "../outside.md")
+        .expect_err("parent traversal should be rejected");
+    assert!(
+        error.to_string().contains("unsafe export path"),
+        "{error:#}"
+    );
+    let error = output_file_exists(&workspace.path(""), workspace.path("../outside.md"))
+        .expect_err("absolute path should be rejected");
+    assert!(
+        error.to_string().contains("unsafe export path"),
+        "{error:#}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn safe_output_helpers_reject_symlinked_export_parents() {
+    let workspace = crate::filesystem::TempWorkspace::new("lockfile-safe-output-symlink");
+    let outside_dir = workspace.path("../outside-safe-output-symlink");
+    fs::create_dir_all(&outside_dir).expect("create outside directory");
+    fs::write(outside_dir.join("file.md"), "outside").expect("write outside file");
+    std::os::unix::fs::symlink(&outside_dir, workspace.path("space"))
+        .expect("create symlinked export directory");
+
+    let error = resolve_safe_output_path(&workspace.path(""), "space/file.md")
+        .expect_err("symlinked parent should be rejected");
+    assert!(
+        error.to_string().contains("export path crosses a symlink"),
+        "{error:#}"
+    );
+    let error = output_file_exists(&workspace.path(""), "space/file.md")
+        .expect_err("symlinked parent existence should be rejected");
+    assert!(
+        error.to_string().contains("export path crosses a symlink"),
+        "{error:#}"
+    );
+
+    let _ = fs::remove_file(workspace.path("space"));
+    let _ = fs::remove_dir_all(outside_dir);
+}
+
+#[test]
+fn stale_output_cleanup_removes_only_safe_files_and_preserves_unsafe_paths() {
+    let workspace = crate::filesystem::TempWorkspace::new("lockfile-stale-output-cleanup");
+    workspace.write("space/old.md", "old");
+    let outside = workspace.path("../stale-output-outside.md");
+    fs::write(&outside, "outside").expect("write outside file");
+
+    assert!(
+        !remove_stale_output_file(&workspace.path(""), "space/missing.md")
+            .expect("missing stale output is already clean")
+    );
+    assert!(
+        remove_stale_output_file(&workspace.path(""), "space/old.md").expect("remove stale output")
+    );
+    assert!(!workspace.path("space/old.md").exists());
+
+    let error = remove_stale_output_file(&workspace.path(""), "../stale-output-outside.md")
+        .expect_err("unsafe stale path should fail");
+    assert!(
+        error.to_string().contains("unsafe export path"),
+        "{error:#}"
+    );
+    assert!(outside.exists());
+    let _ = fs::remove_file(outside);
 }
 
 fn lock_with_pages(pages: BTreeMap<String, PageEntry>) -> ConfluenceLock {

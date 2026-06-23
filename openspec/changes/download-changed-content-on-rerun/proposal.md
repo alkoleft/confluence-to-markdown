@@ -29,7 +29,9 @@ related files have changed, while still avoiding unnecessary downloads.
   attachments, and generated companion artifacts during repeated exports.
 
 ### Modified Capabilities
-- None.
+- `markdown-conversion-parity`: Draw.io macros render exported source/preview
+  files as Markdown links or previews instead of Mermaid or other
+  diagram-derived Markdown generated from draw.io source content.
 
 ## Impact
 

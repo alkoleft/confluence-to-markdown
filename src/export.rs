@@ -11,17 +11,19 @@ use crate::export_state::attachments::{
     render_attachment_relative_path,
 };
 use crate::export_state::lockfile::{
-    AttachmentEntry, LockfileManager, PageLockKey, PageLockRecord,
+    AttachmentEntry, CompanionArtifactEntry, LockfileManager, PageEntry, PageLockKey,
+    PageLockRecord, output_file_exists, remove_stale_output_file, resolve_safe_output_path,
 };
 use crate::export_state::utilities::{
-    FilenameSanitizationOptions, parse_encode_setting, sanitize_filename_with_encode_map,
+    FilenameSanitizationOptions, export_path_string, parse_encode_setting,
+    sanitize_filename_with_encode_map,
 };
 use crate::logging::Logger;
 use crate::markdown::{
     AttachmentHrefStyle, AttachmentLinkOptions, AttachmentLinkTarget, ConfluenceUrlFrontmatterMode,
     DrawioDiagramOptions, DrawioDiagramTarget, MarkdownConversionOptions, PageLinkOptions,
     PageMarkdownOptions, PagePropertiesFormat, PagePropertiesReportFormat,
-    PagePropertiesReportOptions, load_and_parse_drawio_with_links,
+    PagePropertiesReportOptions, format_drawio_markdown,
     render_page_markdown_with_options_and_marker_capture, storage_body_to_markdown,
 };
 use crate::output::save_file;
@@ -30,6 +32,11 @@ const EXPORT_PATH_SEGMENT_ENCODING: &str =
     r#""<":"_",">":"_",":":"_","\"":"_","/":"_","\\":"_","|":"_","?":"_","*":"_","[":"_","]":"_""#;
 const CQL_EXISTENCE_CHECK_BATCH_SIZE: usize = 25;
 const DRAWIO_LOG_TARGET: &str = "confluence_to_markdown::export::drawio";
+const COMMENTS_ARTIFACT_KEY: &str = "comments";
+const LINK_RENDERING_ARTIFACT_KEY: &str = "rendered-links";
+const LINK_RENDERING_KIND: &str = "links:rendered-targets";
+const DRAWIO_RENDERING_ARTIFACT_KEY: &str = "drawio-rendering";
+const DRAWIO_RENDERING_KIND: &str = "drawio:file-links";
 
 #[derive(Debug)]
 pub enum ExportScope {
@@ -112,7 +119,10 @@ async fn export_inner(
     lockfile.save()?;
     if config.export.cleanup_stale {
         let deleted_pages = deleted_pages_for_cleanup(client, config, &lockfile).await;
-        lockfile.remove_pages(&deleted_pages)?;
+        if let Err(error) = lockfile.remove_pages(&deleted_pages) {
+            stats.failed += 1;
+            eprintln!("failed to cleanup stale pages: {error:#}");
+        }
     }
 
     Ok(stats)
@@ -219,65 +229,439 @@ async fn export_page_with_path_renderer(
 ) -> Result<bool> {
     let rendered = render_page_export(config, page, path_renderer, logger)?;
     let lock_record = page_lock_record(page, &rendered.relative_path);
-    if config.export.skip_unchanged && !lockfile.should_export(&lock_record) {
-        lockfile.mark_seen_pages([lock_record.key()]);
+    let previous_page = lockfile.get_page_entry_for(&lock_record.key());
+    let plan = build_refresh_plan(
+        client,
+        config,
+        page,
+        &rendered,
+        &lock_record,
+        previous_page.as_ref(),
+        logger,
+    )
+    .await?;
+
+    let changed = execute_refresh_plan(client, config, page, &plan).await?;
+    lockfile.stage_page_with_artifacts(
+        &lock_record,
+        plan.attachment_entries(),
+        plan.companion_artifacts(),
+    );
+    if changed { Ok(true) } else { Ok(false) }
+}
+
+struct ExportRefreshPlan<'a> {
+    markdown: MarkdownRefreshPlan,
+    attachments: Vec<AttachmentRefreshPlan<'a>>,
+    comments: CommentSidecarRefreshPlan,
+    link_rendering: Option<CompanionArtifactEntry>,
+    drawio_rendering: Option<CompanionArtifactEntry>,
+}
+
+struct MarkdownRefreshPlan {
+    relative_path: PathBuf,
+    body: String,
+    write: bool,
+}
+
+struct AttachmentRefreshPlan<'a> {
+    rendered: &'a RenderedAttachment<'a>,
+    download: bool,
+    previous_path: Option<String>,
+}
+
+enum CommentSidecarRefreshPlan {
+    Unavailable {
+        previous: Option<CompanionArtifactEntry>,
+    },
+    Absent {
+        previous: Option<CompanionArtifactEntry>,
+        cleanup: bool,
+    },
+    Present {
+        relative_path: PathBuf,
+        body: String,
+        entry: CompanionArtifactEntry,
+        write: bool,
+        previous_path: Option<String>,
+        cleanup: bool,
+    },
+}
+
+impl ExportRefreshPlan<'_> {
+    fn changed(&self) -> bool {
+        self.markdown.write
+            || self
+                .attachments
+                .iter()
+                .any(|attachment| attachment.download || attachment.previous_path.is_some())
+            || self.comments.changed()
+    }
+
+    fn attachment_entries(&self) -> BTreeMap<String, AttachmentEntry> {
+        self.attachments
+            .iter()
+            .map(|attachment| {
+                (
+                    attachment.rendered.attachment.id.clone(),
+                    attachment_entry(attachment.rendered),
+                )
+            })
+            .collect()
+    }
+
+    fn companion_artifacts(&self) -> BTreeMap<String, CompanionArtifactEntry> {
+        let mut artifacts = BTreeMap::new();
+        if let Some(entry) = self.link_rendering.clone() {
+            artifacts.insert(LINK_RENDERING_ARTIFACT_KEY.to_string(), entry);
+        }
+        if let Some(entry) = self.drawio_rendering.clone() {
+            artifacts.insert(DRAWIO_RENDERING_ARTIFACT_KEY.to_string(), entry);
+        }
+        let comments = match &self.comments {
+            CommentSidecarRefreshPlan::Unavailable { previous } => previous
+                .clone()
+                .map(|entry| BTreeMap::from([(COMMENTS_ARTIFACT_KEY.to_string(), entry)]))
+                .unwrap_or_default(),
+            CommentSidecarRefreshPlan::Absent { previous, cleanup } => {
+                if *cleanup {
+                    BTreeMap::new()
+                } else {
+                    previous
+                        .clone()
+                        .map(|entry| BTreeMap::from([(COMMENTS_ARTIFACT_KEY.to_string(), entry)]))
+                        .unwrap_or_default()
+                }
+            }
+            CommentSidecarRefreshPlan::Present { entry, .. } => {
+                BTreeMap::from([(COMMENTS_ARTIFACT_KEY.to_string(), entry.clone())])
+            }
+        };
+        artifacts.extend(comments);
+        artifacts
+    }
+}
+
+impl CommentSidecarRefreshPlan {
+    const fn changed(&self) -> bool {
+        match self {
+            Self::Unavailable { .. } => false,
+            Self::Absent { previous, cleanup } => previous.is_some() && *cleanup,
+            Self::Present {
+                write,
+                previous_path,
+                cleanup,
+                ..
+            } => *write || (previous_path.is_some() && *cleanup),
+        }
+    }
+}
+
+async fn build_refresh_plan<'a>(
+    client: &ConfluenceClient,
+    config: &AppConfig,
+    page: &Page,
+    rendered: &'a RenderedPageExport<'a>,
+    lock_record: &PageLockRecord,
+    previous_page: Option<&PageEntry>,
+    logger: &mut Option<&mut Logger>,
+) -> Result<ExportRefreshPlan<'a>> {
+    let attachments = rendered
+        .attachments
+        .iter()
+        .map(|attachment| attachment_refresh_plan(config, attachment, previous_page))
+        .collect::<Result<Vec<_>>>()?;
+    let markdown_body = render_drawio_links(&rendered.markdown, &rendered.drawio_diagrams, logger);
+    let rendered_link_targets_changed = attachments
+        .iter()
+        .any(|attachment| attachment.previous_path.is_some());
+    let rendered_links_changed = companion_artifact_changed(
+        previous_page,
+        LINK_RENDERING_ARTIFACT_KEY,
+        rendered.link_rendering.as_ref(),
+    );
+    let drawio_rendering =
+        drawio_rendering_entry(&rendered.relative_path, &rendered.drawio_diagrams);
+    let legacy_drawio_rendering = drawio_rendering_needs_migration(
+        config,
+        &rendered.relative_path,
+        &rendered.drawio_diagrams,
+        drawio_rendering.as_ref(),
+        previous_page,
+    )?;
+    let markdown = MarkdownRefreshPlan {
+        relative_path: rendered.relative_path.clone(),
+        write: should_write_markdown(
+            config,
+            lock_record,
+            previous_page,
+            rendered_link_targets_changed,
+            rendered_links_changed,
+            legacy_drawio_rendering,
+        )?,
+        body: markdown_body,
+    };
+    let comments =
+        comment_sidecar_refresh_plan(client, config, page, rendered, previous_page).await?;
+
+    Ok(ExportRefreshPlan {
+        markdown,
+        attachments,
+        comments,
+        link_rendering: rendered.link_rendering.clone(),
+        drawio_rendering,
+    })
+}
+
+fn should_write_markdown(
+    config: &AppConfig,
+    lock_record: &PageLockRecord,
+    previous_page: Option<&PageEntry>,
+    rendered_link_targets_changed: bool,
+    rendered_links_changed: bool,
+    legacy_drawio_rendering: bool,
+) -> Result<bool> {
+    let output_path = &config.export.output_path;
+    if !config.export.skip_unchanged {
+        return Ok(true);
+    }
+    let Some(previous) = previous_page else {
+        return Ok(true);
+    };
+    let Some(version) = lock_record.version else {
+        return Ok(true);
+    };
+    let previous_exists = output_file_exists(output_path, &previous.export_path)?;
+    let same_markdown_path =
+        output_paths_equal(output_path, &previous.export_path, &lock_record.export_path)?;
+    if previous.version != version || !same_markdown_path || !previous_exists {
+        return Ok(true);
+    }
+
+    Ok(rendered_link_targets_changed || rendered_links_changed || legacy_drawio_rendering)
+}
+
+fn drawio_rendering_needs_migration(
+    config: &AppConfig,
+    relative_path: &Path,
+    diagrams: &[RenderedDrawioDiagram],
+    current_entry: Option<&CompanionArtifactEntry>,
+    previous_page: Option<&PageEntry>,
+) -> Result<bool> {
+    if diagrams.is_empty() || !config.export.skip_unchanged {
         return Ok(false);
     }
-
-    write_rendered_page(client, config, page, &rendered, logger).await?;
-    lockfile.stage_page(&lock_record, attachment_lock_entries(&rendered.attachments));
-    Ok(true)
-}
-
-async fn write_rendered_page(
-    client: &ConfluenceClient,
-    config: &AppConfig,
-    page: &Page,
-    rendered: &RenderedPageExport<'_>,
-    logger: &mut Option<&mut Logger>,
-) -> Result<()> {
-    for attachment in &rendered.attachments {
-        let path = config.export.output_path.join(&attachment.relative_path);
-        write_attachment_file(client, page, attachment, &path).await?;
+    if let (Some(current), Some(previous)) = (
+        current_entry,
+        previous_page.and_then(|page| page.companion_artifacts.get(DRAWIO_RENDERING_ARTIFACT_KEY)),
+    ) {
+        if previous == current {
+            return Ok(false);
+        }
     }
-    let markdown = apply_drawio_replacements(
-        config,
-        &rendered.markdown,
-        &rendered.drawio_diagrams,
-        logger,
-    )?;
-    save_file(
-        config.export.output_path.join(&rendered.relative_path),
-        &markdown,
-    )?;
-    write_comments_sidecar(client, config, page, rendered).await?;
-    Ok(())
+    let current_path = resolve_safe_output_path(&config.export.output_path, relative_path)?;
+    match std::fs::read_to_string(&current_path) {
+        Ok(existing) => Ok(existing.contains("```mermaid")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(_) => Ok(true),
+    }
 }
 
-async fn write_comments_sidecar(
+fn attachment_refresh_plan<'a>(
+    config: &AppConfig,
+    rendered: &'a RenderedAttachment<'a>,
+    previous_page: Option<&PageEntry>,
+) -> Result<AttachmentRefreshPlan<'a>> {
+    let output_path = &config.export.output_path;
+    resolve_safe_output_path(output_path, &rendered.relative_path)?;
+    if !config.export.skip_unchanged {
+        let previous_path = previous_attachment_path(output_path, rendered, previous_page)?;
+        if let Some(previous_path) = &previous_path {
+            output_file_exists(output_path, previous_path)?;
+        }
+        return Ok(AttachmentRefreshPlan {
+            rendered,
+            download: true,
+            previous_path,
+        });
+    }
+
+    let previous = previous_page.and_then(|page| page.attachments.get(&rendered.attachment.id));
+    let Some(previous) = previous else {
+        return Ok(AttachmentRefreshPlan {
+            rendered,
+            download: true,
+            previous_path: None,
+        });
+    };
+    let previous_file_exists = output_file_exists(output_path, &previous.path)?;
+    let current_file_exists = output_file_exists(output_path, &rendered.relative_path)?;
+    let previous_path =
+        previous_output_path_if_moved(output_path, &previous.path, &rendered.relative_path)?;
+    let download = rendered.attachment.version.is_none()
+        || previous.version_known != Some(true)
+        || previous.version != rendered.attachment.version.unwrap_or_default()
+        || previous.file_id.as_deref() != Some(rendered.attachment.file_id.as_str())
+        || previous.title.as_deref() != Some(rendered.attachment.title.as_str())
+        || previous_path.is_some()
+        || !previous_file_exists
+        || !current_file_exists;
+
+    Ok(AttachmentRefreshPlan {
+        rendered,
+        download,
+        previous_path,
+    })
+}
+
+fn previous_attachment_path(
+    output_path: &Path,
+    rendered: &RenderedAttachment<'_>,
+    previous_page: Option<&PageEntry>,
+) -> Result<Option<String>> {
+    let previous_path = previous_page
+        .and_then(|page| page.attachments.get(&rendered.attachment.id))
+        .map(|entry| entry.path.clone());
+    previous_path.map_or(Ok(None), |previous_path| {
+        previous_output_path_if_moved(output_path, &previous_path, &rendered.relative_path)
+    })
+}
+
+async fn comment_sidecar_refresh_plan(
     client: &ConfluenceClient,
     config: &AppConfig,
     page: &Page,
     rendered: &RenderedPageExport<'_>,
-) -> Result<()> {
-    let Some(body) = (match comments_sidecar_body(client, page, rendered).await {
+    previous_page: Option<&PageEntry>,
+) -> Result<CommentSidecarRefreshPlan> {
+    let previous = previous_page
+        .and_then(|entry| entry.companion_artifacts.get(COMMENTS_ARTIFACT_KEY))
+        .cloned();
+    if let Some(previous) = &previous {
+        output_file_exists(&config.export.output_path, &previous.path)?;
+    }
+    if rendered.comments_mode == CommentsExportMode::None {
+        return Ok(CommentSidecarRefreshPlan::Absent {
+            previous,
+            cleanup: config.export.cleanup_stale,
+        });
+    }
+
+    let body = match comments_sidecar_body(client, page, rendered).await {
         Ok(body) => body,
         Err(error) => {
             eprintln!("failed to export comments for '{}': {error:#}", page.title);
-            return Ok(());
+            return Ok(CommentSidecarRefreshPlan::Unavailable { previous });
         }
-    }) else {
-        return Ok(());
+    };
+    let Some(body) = body else {
+        return Ok(CommentSidecarRefreshPlan::Absent {
+            previous,
+            cleanup: config.export.cleanup_stale,
+        });
     };
 
-    save_file(
-        config
-            .export
-            .output_path
-            .join(comments_sidecar_path(&rendered.relative_path)),
-        &body,
-    )?;
-    Ok(())
+    let relative_path = comments_sidecar_path(&rendered.relative_path);
+    resolve_safe_output_path(&config.export.output_path, &relative_path)?;
+    let fingerprint = content_fingerprint(&body);
+    let kind = rendered.comments_mode.lockfile_kind().to_string();
+    let path = export_path_string(&relative_path);
+    let entry = CompanionArtifactEntry::new(kind, path.clone(), fingerprint);
+    let previous_path = previous
+        .as_ref()
+        .map(|previous| {
+            previous_output_path_if_moved(
+                &config.export.output_path,
+                &previous.path,
+                &relative_path,
+            )
+        })
+        .transpose()?
+        .flatten();
+    let current_file_exists = output_file_exists(&config.export.output_path, &relative_path)?;
+    let write = if config.export.skip_unchanged {
+        previous.as_ref().is_none_or(|previous| {
+            previous.kind != entry.kind
+                || previous.fingerprint != entry.fingerprint
+                || previous_path.is_some()
+        }) || !current_file_exists
+    } else {
+        true
+    };
+
+    Ok(CommentSidecarRefreshPlan::Present {
+        relative_path,
+        body,
+        entry,
+        write,
+        previous_path,
+        cleanup: config.export.cleanup_stale,
+    })
+}
+
+async fn execute_refresh_plan(
+    client: &ConfluenceClient,
+    config: &AppConfig,
+    page: &Page,
+    plan: &ExportRefreshPlan<'_>,
+) -> Result<bool> {
+    for attachment in &plan.attachments {
+        if attachment.download {
+            let path = resolve_safe_output_path(
+                &config.export.output_path,
+                &attachment.rendered.relative_path,
+            )?;
+            write_attachment_file(client, page, attachment.rendered, &path).await?;
+        }
+        if let (true, Some(previous_path)) = (
+            attachment.download && config.export.cleanup_stale,
+            &attachment.previous_path,
+        ) {
+            remove_stale_output_file(&config.export.output_path, previous_path)?;
+        }
+    }
+
+    if plan.markdown.write {
+        let path =
+            resolve_safe_output_path(&config.export.output_path, &plan.markdown.relative_path)?;
+        save_file(path, &plan.markdown.body)?;
+    }
+
+    execute_comment_sidecar_plan(config, &plan.comments)?;
+
+    Ok(plan.changed())
+}
+
+fn execute_comment_sidecar_plan(
+    config: &AppConfig,
+    plan: &CommentSidecarRefreshPlan,
+) -> Result<()> {
+    match plan {
+        CommentSidecarRefreshPlan::Unavailable { .. } => Ok(()),
+        CommentSidecarRefreshPlan::Absent { previous, cleanup } => {
+            if let (true, Some(previous)) = (*cleanup, previous) {
+                remove_stale_output_file(&config.export.output_path, &previous.path)?;
+            }
+            Ok(())
+        }
+        CommentSidecarRefreshPlan::Present {
+            relative_path,
+            body,
+            write,
+            previous_path,
+            cleanup,
+            ..
+        } => {
+            if *write {
+                let path = resolve_safe_output_path(&config.export.output_path, relative_path)?;
+                save_file(path, body)?;
+            }
+            if let (true, Some(previous_path)) = (*write && *cleanup, previous_path) {
+                remove_stale_output_file(&config.export.output_path, previous_path)?;
+            }
+            Ok(())
+        }
+    }
 }
 
 async fn comments_sidecar_body(
@@ -387,65 +771,185 @@ fn page_lock_record(page: &Page, relative_path: &Path) -> PageLockRecord {
     )
 }
 
-fn attachment_lock_entries(
-    attachments: &[RenderedAttachment<'_>],
-) -> BTreeMap<String, AttachmentEntry> {
-    attachments
+fn attachment_entry(attachment: &RenderedAttachment<'_>) -> AttachmentEntry {
+    AttachmentEntry::current(
+        attachment.attachment.version,
+        attachment.export_path.clone(),
+        attachment.attachment.file_id.clone(),
+        attachment.attachment.title.clone(),
+    )
+}
+
+fn output_paths_equal(
+    output_path: &Path,
+    left: impl AsRef<Path>,
+    right: impl AsRef<Path>,
+) -> Result<bool> {
+    Ok(resolve_safe_output_path(output_path, left)?
+        == resolve_safe_output_path(output_path, right)?)
+}
+
+fn previous_output_path_if_moved(
+    output_path: &Path,
+    previous_path: &str,
+    current_path: impl AsRef<Path>,
+) -> Result<Option<String>> {
+    if output_paths_equal(output_path, previous_path, current_path)? {
+        Ok(None)
+    } else {
+        Ok(Some(previous_path.to_string()))
+    }
+}
+
+fn companion_artifact_changed(
+    previous_page: Option<&PageEntry>,
+    key: &str,
+    current: Option<&CompanionArtifactEntry>,
+) -> bool {
+    let Some(current) = current else {
+        return false;
+    };
+    previous_page
+        .and_then(|page| page.companion_artifacts.get(key))
+        .is_none_or(|previous| previous != current)
+}
+
+fn link_rendering_entry(
+    relative_path: &Path,
+    targets: &[AttachmentLinkTarget<'_>],
+    diagrams: &[RenderedDrawioDiagram],
+    href_style: AttachmentHrefStyle,
+) -> Option<CompanionArtifactEntry> {
+    (!(targets.is_empty() && diagrams.is_empty())).then(|| {
+        let mut state = String::new();
+        for target in targets {
+            state.push_str(target.attachment_id);
+            state.push('\n');
+            state.push_str(target.file_id);
+            state.push('\n');
+            state.push_str(target.title);
+            state.push('\n');
+            state.push_str(&drawio_attachment_href(
+                target.export_path,
+                href_style,
+                relative_path,
+            ));
+            state.push('\n');
+        }
+        for diagram in diagrams {
+            state.push_str(&diagram.diagram_name);
+            state.push('\n');
+            state.push_str(&diagram.source_href);
+            state.push('\n');
+            state.push_str(diagram.preview_href.as_deref().unwrap_or(""));
+            state.push('\n');
+        }
+        CompanionArtifactEntry::new(
+            LINK_RENDERING_KIND,
+            export_path_string(relative_path),
+            content_fingerprint(&state),
+        )
+    })
+}
+
+fn rendered_attachment_link_targets<'a>(
+    markdown: &str,
+    relative_path: &Path,
+    targets: &'a [AttachmentLinkTarget<'a>],
+    href_style: AttachmentHrefStyle,
+) -> Vec<AttachmentLinkTarget<'a>> {
+    targets
         .iter()
-        .map(|attachment| {
-            (
-                attachment.attachment.id.clone(),
-                AttachmentEntry::new(
-                    attachment.attachment.version.unwrap_or_default(),
-                    attachment.export_path.clone(),
-                ),
-            )
+        .copied()
+        .filter(|target| {
+            let href = rendered_attachment_target(target.export_path, href_style, relative_path);
+            match href_style {
+                AttachmentHrefStyle::Relative | AttachmentHrefStyle::Absolute => {
+                    markdown.contains(&format!("]({href})"))
+                }
+                AttachmentHrefStyle::Wiki => {
+                    markdown.contains(&format!("[[{href}|"))
+                        || markdown.contains(&format!("![[{href}]]"))
+                }
+            }
         })
         .collect()
 }
 
-fn apply_drawio_replacements(
-    config: &AppConfig,
+fn rendered_attachment_target(
+    export_path: &str,
+    href_style: AttachmentHrefStyle,
+    source_path: &Path,
+) -> String {
+    match href_style {
+        AttachmentHrefStyle::Relative | AttachmentHrefStyle::Absolute => {
+            drawio_attachment_href(export_path, href_style, source_path)
+        }
+        AttachmentHrefStyle::Wiki => Path::new(export_path)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(export_path)
+            .to_string(),
+    }
+}
+
+fn drawio_rendering_entry(
+    relative_path: &Path,
+    diagrams: &[RenderedDrawioDiagram],
+) -> Option<CompanionArtifactEntry> {
+    (!diagrams.is_empty()).then(|| {
+        let mut state = String::new();
+        for diagram in diagrams {
+            state.push_str(&diagram.diagram_name);
+            state.push('\n');
+            state.push_str(&diagram.source_href);
+            state.push('\n');
+            state.push_str(diagram.preview_href.as_deref().unwrap_or(""));
+            state.push('\n');
+        }
+        CompanionArtifactEntry::new(
+            DRAWIO_RENDERING_KIND,
+            export_path_string(relative_path),
+            content_fingerprint(&state),
+        )
+    })
+}
+
+fn render_drawio_links(
     markdown: &str,
     diagrams: &[RenderedDrawioDiagram],
     logger: &mut Option<&mut Logger>,
-) -> Result<String> {
+) -> String {
     let mut output = markdown.to_string();
     for diagram in diagrams {
-        let path = config
-            .export
-            .output_path
-            .join(&diagram.source_relative_path);
         log_drawio_debug(
             logger,
             format!(
-                "rendering draw.io diagram '{}' from '{}' with source href '{}'",
-                diagram.diagram_name,
-                path.display(),
-                diagram.source_href
+                "rendering draw.io diagram '{}' as exported file links with source href '{}'",
+                diagram.diagram_name, diagram.source_href
             ),
         );
-        let rendered = load_and_parse_drawio_with_links(
-            &path,
-            diagram.preview_href.as_deref(),
-            &diagram.source_href,
-        )
-        .with_context(|| format!("failed to render draw.io attachment '{}'", path.display()))?;
-        let render_mode = if rendered.starts_with("```mermaid") {
-            "mermaid"
-        } else {
-            "source-link"
-        };
+        let rendered =
+            format_drawio_markdown(&diagram.source_href, diagram.preview_href.as_deref());
         log_drawio_debug(
             logger,
             format!(
-                "rendered draw.io diagram '{}' as {render_mode}",
+                "rendered draw.io diagram '{}' as source-link",
                 diagram.diagram_name
             ),
         );
         output = output.replace(&diagram.placeholder, &rendered);
     }
-    Ok(output)
+    output
+}
+
+fn content_fingerprint(content: &str) -> String {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for byte in content.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
 }
 
 fn temporary_output_path(path: &Path) -> PathBuf {
@@ -551,12 +1055,25 @@ fn render_page_export<'a>(
         },
         modes.comments.includes_inline(),
     );
+    let rendered_link_targets = rendered_attachment_link_targets(
+        &rendered_markdown.markdown,
+        &relative_path,
+        &targets,
+        attachment_href_style,
+    );
+    let link_rendering = link_rendering_entry(
+        &relative_path,
+        &rendered_link_targets,
+        &drawio_diagrams,
+        attachment_href_style,
+    );
     Ok(RenderedPageExport {
         relative_path,
         markdown: rendered_markdown.markdown,
         inline_comment_markers: rendered_markdown.inline_comment_markers,
         comments_mode: modes.comments,
         attachments,
+        link_rendering,
         drawio_diagrams,
     })
 }
@@ -624,6 +1141,7 @@ struct RenderedPageExport<'a> {
     inline_comment_markers: BTreeMap<String, String>,
     comments_mode: CommentsExportMode,
     attachments: Vec<RenderedAttachment<'a>>,
+    link_rendering: Option<CompanionArtifactEntry>,
     drawio_diagrams: Vec<RenderedDrawioDiagram>,
 }
 
@@ -636,7 +1154,6 @@ struct RenderedAttachment<'a> {
 struct RenderedDrawioDiagram {
     diagram_name: String,
     placeholder: String,
-    source_relative_path: PathBuf,
     source_href: String,
     preview_href: Option<String>,
 }
@@ -666,6 +1183,15 @@ impl CommentsExportMode {
 
     const fn includes_footer(self) -> bool {
         matches!(self, Self::Footer | Self::All)
+    }
+
+    const fn lockfile_kind(self) -> &'static str {
+        match self {
+            Self::None => "comments:none",
+            Self::Inline => "comments:inline",
+            Self::Footer => "comments:footer",
+            Self::All => "comments:all",
+        }
     }
 }
 
@@ -987,7 +1513,7 @@ fn rendered_attachment<'a>(
     };
     let relative_path = render_attachment_relative_path(&config.export.attachment_path, &parts)
         .with_context(|| "invalid export.attachment_path")?;
-    let export_path = relative_path.to_string_lossy().into_owned();
+    let export_path = export_path_string(&relative_path);
     Ok(RenderedAttachment {
         attachment,
         relative_path,
@@ -1087,7 +1613,6 @@ fn push_drawio_replacement(
     replacements.push(RenderedDrawioDiagram {
         diagram_name,
         placeholder: drawio_placeholder(replacements.len()),
-        source_relative_path: attachment.relative_path.clone(),
         source_href: drawio_attachment_href(&attachment.export_path, href_style, relative_path),
         preview_href,
     });

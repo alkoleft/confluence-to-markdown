@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Component, Path};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FilenameSanitizationOptions<'a> {
@@ -16,6 +16,18 @@ impl Default for FilenameSanitizationOptions<'_> {
             lowercase: false,
         }
     }
+}
+
+#[must_use]
+pub fn export_path_string(path: &Path) -> String {
+    path.components()
+        .filter_map(|component| match component {
+            Component::Normal(value) => Some(value.to_string_lossy().into_owned()),
+            Component::CurDir | Component::RootDir | Component::Prefix(_) => None,
+            Component::ParentDir => Some("..".to_string()),
+        })
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 #[must_use]

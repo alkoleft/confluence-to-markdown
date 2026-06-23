@@ -11,8 +11,10 @@ stores attachment entries under each page. Comment sidecars depend on inputs tha
 can change without a page version change. Draw.io source and preview files should
 be refreshed as selected attachments, not parsed into Mermaid or other
 diagram-derived Markdown during rerun freshness decisions. The new behavior
-should keep the existing predictable CLI surface while making reruns refresh
-stale related files.
+also supersedes the prior Draw.io conversion behavior from
+`markdown-conversion-parity`: draw.io macros render exported files/links rather
+than Mermaid or other diagram-derived Markdown. The new behavior should keep the
+existing predictable CLI surface while making reruns refresh stale related files.
 
 ## Goals / Non-Goals
 
@@ -20,8 +22,10 @@ stale related files.
 - Detect and refresh changed pages, selected attachments including draw.io
   source/previews, and comment sidecars on repeated exports.
 - Remove draw.io-to-Mermaid or other diagram-derived Markdown transformation
-  from rerun refresh behavior so draw.io attachment identity, version, path, or
-  local file changes do not by themselves force Markdown rewrites.
+  from export rendering and rerun refresh behavior so draw.io attachment
+  identity, version, or local file changes do not by themselves force Markdown
+  rewrites. Draw.io path changes rewrite Markdown only when rendered source or
+  preview link targets change.
 - Keep unchanged outputs skipped when lockfile state and local files still match.
 - Record comparison state only after the corresponding filesystem writes
   succeed.
@@ -37,9 +41,8 @@ stale related files.
 - Replace the Confluence page discovery flow or attachment selection rules.
 - Implement remote checksum or ETag support unless existing Confluence metadata
   is insufficient for a required behavior test.
-- Rework Markdown conversion or comment rendering beyond the rerun refresh
-  decision points and the agreed removal of draw.io-derived Markdown
-  transformation.
+- Rework Markdown conversion or comment rendering beyond the agreed Draw.io
+  file/link rendering contract and rerun refresh decision points.
 - Add a broad filesystem cleanup pass for unrecorded attachment, draw.io, or
   sidecar files.
 
@@ -103,12 +106,16 @@ stale related files.
 
 4. Use current Confluence metadata before adding remote probes.
 
-   Page version and rendered path remain the page Markdown signal. Attachment
-   version, id/file id, and rendered path are the attachment signal. Comments may
-   require fetching the configured comment sets and replies to compute the
-   rendered sidecar fingerprint. Any additional remote requests should be
-   introduced only where a behavior test shows existing data cannot distinguish
-   stale from fresh output.
+   Page version, resolved rendered path, and recorded rendered link target
+   metadata for selected attachments or draw.io source/previews remain the page
+   Markdown signal. Missing rendered-link metadata in a legacy lockfile is
+   treated as a one-time stale signal when the current page has rendered links,
+   so changed link style or path output is not silently blessed. Attachment
+   version, id/file id, and resolved rendered path are the attachment signal.
+   Comments may require fetching the configured
+   comment sets and replies to compute the rendered sidecar fingerprint. Any
+   additional remote requests should be introduced only where a behavior test
+   shows existing data cannot distinguish stale from fresh output.
 
 5. Stage state updates with writes.
 
@@ -118,7 +125,10 @@ stale related files.
    the previous recorded path fails, keep the previous state rather than
    recording the replacement as fully current so a later rerun can retry cleanup.
    A failed attachment, sidecar, or stale-output cleanup operation should leave
-   the previous state available so a later rerun can try again.
+   the previous state available so a later rerun can try again. Recorded paths
+   are compared after safe normalization so legacy `.` segments or platform
+   separators do not turn the current output file into its own stale cleanup
+   target.
 
 ## Risks / Trade-offs
 
@@ -137,4 +147,4 @@ stale related files.
   when stale cleanup is enabled.
 - Draw.io coupling -> Keep draw.io-specific attachment selection and link/path
   refresh logic in export orchestration, and remove diagram-derived Markdown
-  replacement from the rerun refresh path.
+  replacement from export rendering.

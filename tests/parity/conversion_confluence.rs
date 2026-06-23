@@ -6,6 +6,7 @@ use confluence_to_markdown::export_state::attachments::{
     AttachmentPathParts, AttachmentReference, AttachmentsExportMode, attachments_for_export,
     render_attachment_relative_path,
 };
+use confluence_to_markdown::export_state::utilities::export_path_string;
 use confluence_to_markdown::markdown::{
     AttachmentHrefStyle, AttachmentLinkOptions, AttachmentLinkTarget, ConfluenceUrlFrontmatterMode,
     DrawioDiagramOptions, IncludeMacroMode, MarkdownConversionOptions, PageLinkOptions,
@@ -204,9 +205,8 @@ fn video_download_link_uses_exported_attachment_path() {
             "Test",
         ),
     )
-    .expect("render attachment path")
-    .to_string_lossy()
-    .into_owned();
+    .expect("render attachment path");
+    let export_path = export_path_string(&export_path);
     assert_eq!(
         export_path,
         "Test/attachments/f5a14888-2775-4394-b5a4-ac0ffc0c39f5.mp4"

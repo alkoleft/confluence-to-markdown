@@ -37,8 +37,9 @@ The system SHALL implement upstream-tested Confluence macro conversion behavior.
 
 #### Scenario: Draw.io parity
 - **WHEN** a ported draw.io converter test loads, extracts, parses, and formats diagram data
-- **THEN** the Rust output produces the expected Mermaid representation, or a Markdown link to the exported draw.io source attachment when Mermaid data cannot be extracted.
-- **AND** when a draw.io preview image href is available for the source-link fallback, the Rust output places that image before the source link.
+- **THEN** the Rust utility functions preserve Mermaid extraction and JSON parsing behavior for compatibility checks.
+- **AND** Markdown-producing draw.io helpers render a Markdown link to the exported draw.io source attachment instead of Mermaid-derived Markdown.
+- **AND** when a draw.io preview image href is available, the Rust output places that image before the source link.
 
 ### Requirement: Link and image conversion parity
 The system SHALL implement upstream-tested link, anchor, image, caption, and

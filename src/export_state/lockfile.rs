@@ -1,18 +1,36 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
 
+use crate::export_state::utilities::export_path_string;
+
 pub const LOCKFILE_VERSION: u64 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttachmentEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version_known: Option<bool>,
     pub version: u64,
     pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompanionArtifactEntry {
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub fingerprint: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -22,6 +40,8 @@ pub struct PageEntry {
     pub export_path: String,
     #[serde(default)]
     pub attachments: BTreeMap<String, AttachmentEntry>,
+    #[serde(default)]
+    pub companion_artifacts: BTreeMap<String, CompanionArtifactEntry>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -84,8 +104,42 @@ impl AttachmentEntry {
     #[must_use]
     pub fn new(version: u64, path: impl Into<String>) -> Self {
         Self {
+            version_known: Some(true),
             version,
             path: path.into(),
+            file_id: None,
+            title: None,
+        }
+    }
+
+    #[must_use]
+    pub fn current(
+        version: Option<u64>,
+        path: impl Into<String>,
+        file_id: impl Into<String>,
+        title: impl Into<String>,
+    ) -> Self {
+        Self {
+            version_known: Some(version.is_some()),
+            version: version.unwrap_or_default(),
+            path: path.into(),
+            file_id: Some(file_id.into()),
+            title: Some(title.into()),
+        }
+    }
+}
+
+impl CompanionArtifactEntry {
+    #[must_use]
+    pub fn new(
+        kind: impl Into<String>,
+        path: impl Into<String>,
+        fingerprint: impl Into<String>,
+    ) -> Self {
+        Self {
+            kind: kind.into(),
+            path: path.into(),
+            fingerprint: fingerprint.into(),
         }
     }
 }
@@ -98,6 +152,7 @@ impl PageEntry {
             version,
             export_path: export_path.into(),
             attachments: BTreeMap::new(),
+            companion_artifacts: BTreeMap::new(),
         }
     }
 
@@ -113,6 +168,24 @@ impl PageEntry {
             version,
             export_path: export_path.into(),
             attachments,
+            companion_artifacts: BTreeMap::new(),
+        }
+    }
+
+    #[must_use]
+    pub fn with_outputs(
+        title: impl Into<String>,
+        version: u64,
+        export_path: impl Into<String>,
+        attachments: BTreeMap<String, AttachmentEntry>,
+        companion_artifacts: BTreeMap<String, CompanionArtifactEntry>,
+    ) -> Self {
+        Self {
+            title: title.into(),
+            version,
+            export_path: export_path.into(),
+            attachments,
+            companion_artifacts,
         }
     }
 }
@@ -210,6 +283,19 @@ impl ConfluenceLock {
         page: &PageLockRecord,
         attachment_entries: BTreeMap<String, AttachmentEntry>,
     ) {
+        let companion_artifacts = self
+            .get_page_for(page)
+            .map(|entry| entry.companion_artifacts.clone())
+            .unwrap_or_default();
+        self.add_page_with_artifacts(page, attachment_entries, companion_artifacts);
+    }
+
+    pub fn add_page_with_artifacts(
+        &mut self,
+        page: &PageLockRecord,
+        attachment_entries: BTreeMap<String, AttachmentEntry>,
+        companion_artifacts: BTreeMap<String, CompanionArtifactEntry>,
+    ) {
         let Some(version) = page.version else {
             return;
         };
@@ -222,11 +308,12 @@ impl ConfluenceLock {
             .pages
             .insert(
                 page.id.clone(),
-                PageEntry::with_attachments(
+                PageEntry::with_outputs(
                     page.title.clone(),
                     version,
-                    page.export_path.to_string_lossy().into_owned(),
+                    export_path_string(&page.export_path),
                     attachment_entries,
+                    companion_artifacts,
                 ),
             );
     }
@@ -367,6 +454,26 @@ impl LockfileManager {
         page: &PageLockRecord,
         attachment_entries: BTreeMap<String, AttachmentEntry>,
     ) -> Result<()> {
+        let companion_artifacts = self
+            .lock
+            .as_ref()
+            .and_then(|lock| lock.get_page_for(page))
+            .map(|entry| entry.companion_artifacts.clone())
+            .unwrap_or_default();
+        self.record_page_with_artifacts(page, attachment_entries, companion_artifacts)
+    }
+
+    /// Record an exported page and companion artifact state, then persist the lockfile.
+    ///
+    /// # Errors
+    ///
+    /// Returns filesystem or serialization errors from saving the lockfile.
+    pub fn record_page_with_artifacts(
+        &mut self,
+        page: &PageLockRecord,
+        attachment_entries: BTreeMap<String, AttachmentEntry>,
+        companion_artifacts: BTreeMap<String, CompanionArtifactEntry>,
+    ) -> Result<()> {
         let Some(lockfile_path) = self.lockfile_path.clone() else {
             return Ok(());
         };
@@ -375,7 +482,7 @@ impl LockfileManager {
         };
 
         let mut updated_lock = lock.clone();
-        updated_lock.add_page(page, attachment_entries);
+        updated_lock.add_page_with_artifacts(page, attachment_entries, companion_artifacts);
         updated_lock.save(&lockfile_path, &BTreeSet::new())?;
         self.lock = Some(updated_lock);
         self.seen_page_ids.insert(page.id.clone());
@@ -389,11 +496,26 @@ impl LockfileManager {
         page: &PageLockRecord,
         attachment_entries: BTreeMap<String, AttachmentEntry>,
     ) {
+        let companion_artifacts = self
+            .lock
+            .as_ref()
+            .and_then(|lock| lock.get_page_for(page))
+            .map(|entry| entry.companion_artifacts.clone())
+            .unwrap_or_default();
+        self.stage_page_with_artifacts(page, attachment_entries, companion_artifacts);
+    }
+
+    pub fn stage_page_with_artifacts(
+        &mut self,
+        page: &PageLockRecord,
+        attachment_entries: BTreeMap<String, AttachmentEntry>,
+        companion_artifacts: BTreeMap<String, CompanionArtifactEntry>,
+    ) {
         let Some(lock) = self.lock.as_mut() else {
             return;
         };
 
-        lock.add_page(page, attachment_entries);
+        lock.add_page_with_artifacts(page, attachment_entries, companion_artifacts);
         self.seen_page_ids.insert(page.id.clone());
         self.seen_pages.insert(page.key());
         self.dirty = true;
@@ -438,7 +560,18 @@ impl LockfileManager {
         }) {
             return true;
         }
-        entry.version != version || entry.export_path != page.export_path.to_string_lossy()
+        if entry.version != version {
+            return true;
+        }
+        let current_export_path = export_path_string(&page.export_path);
+        if entry.export_path == current_export_path {
+            return false;
+        }
+        let Some(output_path) = &self.output_path else {
+            return true;
+        };
+        safe_output_path(output_path, &entry.export_path)
+            != safe_output_path(output_path, &current_export_path)
     }
 
     pub fn mark_seen<I, S>(&mut self, page_ids: I)
@@ -502,7 +635,8 @@ impl LockfileManager {
                 lock.get_page_by_key(page),
             ) {
                 if old_entry.export_path != new_entry.export_path {
-                    let Some(path) = safe_output_path(&output_path, &old_entry.export_path) else {
+                    let Some(old_path) = safe_output_path(&output_path, &old_entry.export_path)
+                    else {
                         let restored_entries = BTreeMap::from([(page.clone(), old_entry.clone())]);
                         let restored_lock =
                             restore_moved_entries(lock, &lockfile_path, &restored_entries)?;
@@ -512,8 +646,19 @@ impl LockfileManager {
                             old_entry.export_path
                         ));
                     };
-                    paths_to_remove.push(path);
-                    moved_restore_entries.insert(page.clone(), old_entry.clone());
+                    let Some(new_path) = safe_output_path(&output_path, &new_entry.export_path)
+                    else {
+                        let unsafe_path = new_entry.export_path.clone();
+                        let restored_entries = BTreeMap::from([(page.clone(), old_entry.clone())]);
+                        let restored_lock =
+                            restore_moved_entries(lock, &lockfile_path, &restored_entries)?;
+                        self.lock = Some(restored_lock);
+                        return Err(anyhow!("unsafe export path in lockfile: {unsafe_path}"));
+                    };
+                    if old_path != new_path {
+                        paths_to_remove.push(old_path);
+                        moved_restore_entries.insert(page.clone(), old_entry.clone());
+                    }
                 }
             }
         }
@@ -583,6 +728,14 @@ impl LockfileManager {
             .and_then(|lock| lock.get_page_by_key(page))
             .map_or_else(BTreeMap::new, |entry| entry.attachments.clone())
     }
+
+    #[must_use]
+    pub fn get_page_entry_for(&self, page: &PageLockKey) -> Option<PageEntry> {
+        self.lock
+            .as_ref()
+            .and_then(|lock| lock.get_page_by_key(page))
+            .cloned()
+    }
 }
 
 #[must_use]
@@ -633,16 +786,83 @@ fn default_lockfile_version() -> u64 {
     LOCKFILE_VERSION
 }
 
-fn safe_output_path(output_path: &Path, export_path: &str) -> Option<PathBuf> {
+#[must_use]
+pub fn safe_output_path(output_path: &Path, export_path: impl AsRef<Path>) -> Option<PathBuf> {
     let mut relative = PathBuf::new();
-    for component in Path::new(export_path).components() {
-        match component {
-            Component::Normal(segment) => relative.push(segment),
-            Component::CurDir => {}
-            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
+    let export_path = export_path.as_ref();
+    if export_path.is_absolute() {
+        return None;
+    }
+    let raw = export_path.to_string_lossy();
+    if raw.starts_with(['/', '\\']) || has_windows_drive_prefix(&raw) {
+        return None;
+    }
+    for segment in raw.split(['/', '\\']) {
+        match segment {
+            "" | "." => {}
+            ".." => return None,
+            _ => relative.push(segment),
         }
     }
     Some(output_path.join(relative))
+}
+
+fn has_windows_drive_prefix(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
+/// Resolve a lockfile or rendered export path under the configured output root.
+///
+/// # Errors
+///
+/// Returns an error when the relative path would escape the output root.
+pub fn resolve_safe_output_path(
+    output_path: &Path,
+    export_path: impl AsRef<Path>,
+) -> Result<PathBuf> {
+    let export_path = export_path.as_ref();
+    let path = safe_output_path(output_path, export_path)
+        .ok_or_else(|| anyhow!("unsafe export path in lockfile: {}", export_path.display()))?;
+    reject_symlink_escape(output_path, &path)?;
+    Ok(path)
+}
+
+/// Check whether a managed export file exists under the configured output root.
+///
+/// # Errors
+///
+/// Returns an error when the relative path would escape the output root.
+pub fn output_file_exists(output_path: &Path, export_path: impl AsRef<Path>) -> Result<bool> {
+    let path = resolve_safe_output_path(output_path, export_path)?;
+    match fs::metadata(&path) {
+        Ok(metadata) => Ok(metadata.is_file()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error).with_context(|| format!("failed to inspect {}", path.display())),
+    }
+}
+
+/// Safely remove one recorded stale managed file under the configured output root.
+///
+/// The file is first staged through the same rename-based path used by page cleanup. Missing files
+/// are treated as already removed.
+///
+/// # Errors
+///
+/// Returns an error when the path is unsafe, crosses a symlink, points to a directory, or cannot be
+/// staged for removal.
+pub fn remove_stale_output_file(output_path: &Path, export_path: impl AsRef<Path>) -> Result<bool> {
+    let path = resolve_safe_output_path(output_path, export_path)?;
+    let Some(staged_removal) = stage_removal(output_path, &path)? else {
+        return Ok(false);
+    };
+    let staged_path = staged_removal.staged_path.clone();
+    if let Err(error) = fs::remove_file(&staged_path) {
+        restore_staged_removals(&[staged_removal]);
+        return Err(error)
+            .with_context(|| format!("failed to remove stale export {}", path.display()));
+    }
+    Ok(true)
 }
 
 fn stage_removals(output_path: &Path, paths: &[PathBuf]) -> io::Result<Vec<StagedRemoval>> {

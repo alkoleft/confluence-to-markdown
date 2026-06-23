@@ -66,13 +66,6 @@ pub fn load_and_parse_drawio_with_links(
     preview_href: Option<&str>,
     source_href: &str,
 ) -> Option<String> {
-    let xml_content = load_drawio_file(file_path)?;
-    let markdown = extract_mermaid_data(&xml_content).map_or_else(
-        || format_drawio_markdown(source_href, preview_href),
-        |mermaid_data| {
-            let mermaid_diagram = parse_mermaid_json(&mermaid_data);
-            format_mermaid_markdown(&mermaid_diagram)
-        },
-    );
-    Some(markdown)
+    load_drawio_file(file_path)?;
+    Some(format_drawio_markdown(source_href, preview_href))
 }
